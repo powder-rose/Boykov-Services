@@ -31,6 +31,7 @@ from .ser_one_time import fill_service_specification
 from .template_library import TemplateLibrary, contracts_data_directory
 from .template_documents import TemplateError
 from .template_routes import register_template_routes
+from .visits.routes import register_visit_routes
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / '.env')
@@ -192,6 +193,7 @@ def run_job(job_id, action):
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 register_template_routes(app, template_library)
+register_visit_routes(app, ROOT / os.getenv('DATA_DIR', 'data'))
 
 @app.middleware('http')
 async def authorize(request: Request, call_next):
