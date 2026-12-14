@@ -5,24 +5,26 @@ cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
 [[ "$EUID" == 0 ]] || { echo TEMPLATE_DEPLOY_REQUIRES_ROOT; exit 1; }
 [[ -f .env && -f worker/template_library.py ]] || { echo TEMPLATE_DEPLOY_SOURCE_MISSING; exit 1; }
 [[ -z "$(git status --porcelain --untracked-files=no)" ]] || { echo TEMPLATE_DEPLOY_TRACKED_CHANGES; exit 1; }
+expected_volume=$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["volumes"]["platform-data"]["name"])')
+for service in documents app; do
+    container=$(docker compose ps -q "$service")
+    [[ -n "$container" ]] || { printf 'TEMPLATE_DEPLOY_SERVICE_NOT_RUNNING=%s\n' "$service"; exit 1; }
+    mounted=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Name}}{{end}}{{end}}' "$container")
+    [[ "$mounted" == "$expected_volume" ]] || {
+        printf 'TEMPLATE_DEPLOY_VOLUME_MISMATCH SERVICE=%s CURRENT=%s EXPECTED=%s\n' "$service" "$mounted" "$expected_volume"
+        exit 1
+    }
+done
 report=$(bash scripts/backup-contract-templates.sh)
 backup=${report#BACKUP=}
 printf 'PRE_DEPLOY_BACKUP=%s\n' "$backup"
 python3 - "$backup/documents.zip" <<'PY'
-from pathlib import Path
 from zipfile import ZipFile
-from hashlib import sha256
 import sys
 with ZipFile(sys.argv[1]) as archive:
-    if 'data/template-library.sqlite' in archive.namelist():
-        print('TEMPLATE_LIBRARY=EXISTING_PRESERVED')
-    else:
-        # The initial import must not silently replace a manual hotfix.
-        actual={name.removeprefix('legacy/'):sha256(archive.read(name)).hexdigest() for name in archive.namelist() if name.startswith('legacy/')}
-        repository={p.name:sha256(p.read_bytes()).hexdigest() for p in Path('worker/vendor/core').glob('*.docm')}
-        if actual!=repository:
-            raise SystemExit('TEMPLATE_SOURCE_MISMATCH: existing Word templates differ from Git; backup preserved, no deployment performed')
-        print('TEMPLATE_LIBRARY=INITIAL_IMPORT_VERIFIED')
+    if 'data/template-active.json' not in archive.namelist():
+        raise SystemExit('TEMPLATE_LIBRARY_MISSING: check the production volume or restore the template backup before deploying')
+    print('TEMPLATE_LIBRARY=EXISTING_PRESERVED')
 PY
 stamp="$(date -u +%Y%m%d%H%M%S)-${RANDOM}"
 app_previous="boykov-services-app:pre-templates-$stamp"
@@ -64,9 +66,16 @@ done
 [[ "$jobs" == 0 ]] || { echo TEMPLATE_DEPLOY_QUEUE_BUSY; exit 1; }
 final_report=$(bash scripts/backup-contract-templates.sh)
 printf 'QUIESCENT_%s\n' "$final_report"
+expected_templates=$(python3 - "${final_report#BACKUP=}/documents.zip" <<'PY'
+from zipfile import ZipFile
+import sys
+with ZipFile(sys.argv[1]) as archive:
+    print(archive.read('data/template-active.json').decode('utf-8'))
+PY
+)
 docker compose up -d --no-deps --no-build --wait --wait-timeout 120 documents
-docker compose exec -T documents python - <<'PY'
-import json, os, urllib.request, hashlib, sqlite3
+docker compose exec -T documents python - "$expected_templates" <<'PY'
+import json, os, urllib.request, hashlib, sqlite3, sys
 from pathlib import Path
 headers={'Authorization':'Bearer '+os.environ['WORKER_TOKEN']}
 def get(route):
@@ -76,6 +85,12 @@ health=get('/health')
 if health.get('templateLibrary') is not True: raise RuntimeError('TEMPLATE_LIBRARY_NOT_READY')
 items=get('/templates')['templates']
 if len(items)!=6: raise RuntimeError('TEMPLATE_CATALOG_INCOMPLETE')
+actual_templates={
+    item['id']: {field: item['active'][field] for field in ('version','sha256')}
+    for item in items
+}
+if actual_templates!=json.loads(sys.argv[1]):
+    raise RuntimeError('TEMPLATE_ACTIVE_VERSIONS_CHANGED_DURING_DEPLOY')
 data=Path(os.getenv('CONTRACTS_DATA_DIR') or '/app/data/contracts')
 db=sqlite3.connect((data/'template-library.sqlite').as_uri()+'?mode=ro',uri=True)
 try:
@@ -88,6 +103,7 @@ try:
 finally:
     db.close()
 print('TEMPLATE_LIBRARY=OK')
+print('TEMPLATE_ACTIVE_VERSIONS=PRESERVED')
 PY
 docker compose up -d --no-deps --no-build --wait --wait-timeout 120 app
 paused=0

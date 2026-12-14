@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from PIL import Image
 from .vendor.core.misc import Miscellaneous, DocumentExtractionError, AIServiceError, MissingCompanyDetailsError
 from .ser_one_time import fill_service_specification
-from .template_library import TemplateLibrary
+from .template_library import TemplateLibrary, contracts_data_directory
 from .template_documents import TemplateError
 from .template_routes import register_template_routes
 
@@ -37,8 +37,7 @@ load_dotenv(ROOT / '.env')
 for key, value in dotenv_values(ROOT / '.env.contracts').items():
     if key in {'YANDEX_FOLDER_ID', 'YANDEX_API_KEY', 'YANDEXGPT_API_KEY'} and value:
         os.environ[key] = value
-DATA = Path(os.getenv('CONTRACTS_DATA_DIR', ROOT / os.getenv('DATA_DIR', 'data') / 'contracts')).resolve()
-DATA.mkdir(parents=True, exist_ok=True)
+DATA = contracts_data_directory()
 TOKEN = os.getenv('WORKER_TOKEN', '')
 DB = DATA / 'jobs.sqlite'
 Image.MAX_IMAGE_PIXELS = 12_000_000
@@ -48,6 +47,11 @@ MAX_FILE = 20 * 1024 * 1024
 pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='contracts')
 creation_lock = threading.Lock()
 logger = logging.getLogger(__name__)
+
+template_library = TemplateLibrary(
+    DATA, ROOT / 'worker/vendor/core', TEMPLATES,
+    allow_initialize=os.getenv('CONTRACTS_REQUIRE_TEMPLATE_LIBRARY') != '1',
+)
 
 @contextmanager
 def connect():
@@ -73,7 +77,6 @@ class WebCore(Miscellaneous):
             raise DocumentExtractionError('Не удалось прочитать DOC. Сохраните его как DOCX и загрузите снова.') from exc
 
 core = WebCore(bot_dir=DATA, state_dir=DATA, require_ai=False)
-template_library = TemplateLibrary(DATA, core.CORE_DIR, TEMPLATES)
 ai_configured = lambda: bool(core.YANDEX_FOLDER_ID and core.YANDEX_API_KEY)
 
 class Terms(BaseModel):

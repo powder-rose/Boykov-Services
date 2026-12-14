@@ -545,10 +545,13 @@ def format_paragraph(p, formatting):
 
 
 class TemplateDocuments:
-    def __init__(self, directory: Path | None = None, originals=None):
+    def __init__(self, directory: Path | None = None, originals=None, *, use_cleanup_sout=False):
         self.originals = {key: unpack(originals[key] if originals is not None else
                                       (directory / name).read_bytes()) for key, name in FILES.items()}
-        self.donors = {key: self.originals['passport_security' if key == 'passport_security_agreed' else key] for key in FILES}
+        cleanup_donors = {'passport_security_agreed'}
+        if use_cleanup_sout:
+            cleanup_donors.add('sout')
+        self.donors = {key: self.originals['passport_security' if key in cleanup_donors else key] for key in FILES}
         self.fields = {}
         for key, files in self.originals.items():
             root = xml(files[DOC])
