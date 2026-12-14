@@ -1,7 +1,10 @@
 """Durable single source of truth for contract templates and their history."""
+from argparse import ArgumentParser
 from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import sha256
+import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -11,6 +14,11 @@ from .template_documents import TemplateDocuments, TemplateError, FILES, MAX_FIL
 
 MAX_STORAGE = 256 * 1024 * 1024
 MIN_FREE = 100 * 1024 * 1024
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def contracts_data_directory():
+    return Path(os.getenv('CONTRACTS_DATA_DIR', ROOT / os.getenv('DATA_DIR', 'data') / 'contracts')).resolve()
 
 
 class TemplateConflict(TemplateError):
@@ -30,19 +38,17 @@ def digest(content):
 
 
 class TemplateLibrary:
-    def __init__(self, directory: Path, originals: Path, catalog):
+    def __init__(self, directory: Path, originals: Path, catalog, *, allow_initialize=True):
         self.directory = directory.resolve()
-        self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / 'template-library.sqlite'
         self.marker = self.directory / 'template-library.initialized'
         self.catalog = {entry['id']: entry for entry in catalog}
         if set(self.catalog) != set(FILES):
             raise RuntimeError('Template catalog and worker disagree')
-        # A deleted/corrupt catalog is an operational error, not permission
-        # to silently seed old bundled templates again.
-        if self.marker.exists() and not self.path.is_file():
-            raise RuntimeError('Template library missing; restore the persistent backup')
         if not self.path.exists():
+            if self.marker.exists() or not allow_initialize:
+                raise RuntimeError(f'Template library missing at {self.path}; check the data volume or restore the persistent backup')
+            self.directory.mkdir(parents=True, exist_ok=True)
             documents = TemplateDocuments(originals)
             seeds = {}
             for key in self.catalog:
@@ -80,11 +86,15 @@ class TemplateLibrary:
                 raise RuntimeError('Template library is damaged')
             if {r[0] for r in db.execute('SELECT template_id FROM template_active')} != set(self.catalog):
                 raise RuntimeError('Template library is incomplete')
-            seeds = {key: self._content(self._row(db, key, 1)) for key in self.catalog}
+            seeds = {
+                key: self._content(db.execute(
+                    'SELECT * FROM template_versions WHERE template_id=? ORDER BY version LIMIT 1', (key,)
+                ).fetchone())
+                for key in self.catalog
+            }
             for key in self.catalog:
                 self._content(self._active(db, key))
-        # Even macro donors and field meanings come from the immutable first
-        # revisions after migration; image rebuilds cannot change them.
+        # Macro donors and field meanings come from the first retained revisions.
         self.documents = TemplateDocuments(originals=seeds)
         self.marker.touch(exist_ok=True)
 
@@ -277,3 +287,12 @@ class TemplateLibrary:
             active = self._publish_content(db, key, current, raw, owner, author, 'restore',
                                            'Восстановление версии ' + str(version))
         return {'active': self.snapshot(key, active)[0]}
+
+
+if __name__ == '__main__':
+    parser = ArgumentParser(description='Initialize a template catalog on a new installation')
+    parser.add_argument('action', choices=['initialize'])
+    parser.parse_args()
+    catalog = json.loads((ROOT / 'shared/templates.json').read_text(encoding='utf-8'))
+    library = TemplateLibrary(contracts_data_directory(), ROOT / 'worker/vendor/core', catalog)
+    print(f'TEMPLATE_LIBRARY_READY={len(library.list())}')

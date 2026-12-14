@@ -102,7 +102,9 @@ APP_ORIGINS=https://services.example.ru
 COOKIE_SECURE=true
 ```
 
-Оставьте хеш и внутренний токен, созданные `npm run setup`. Затем:
+Оставьте хеш и внутренний токен, созданные `npm run setup`. При первом
+запуске подготовьте внешний том и библиотеку по [инструкции деплоя](docs/DEPLOY.md#подготовка).
+После подготовки:
 
 ```bash
 docker compose up -d --build

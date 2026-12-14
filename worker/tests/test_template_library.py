@@ -1,6 +1,8 @@
 import io
 import json
 from pathlib import Path
+import sqlite3
+from contextlib import closing
 from tempfile import TemporaryDirectory
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +16,7 @@ from worker.template_documents import (DOC, DOC_RELS, CONTENT, CT, REL, NS, FILE
     TemplateDocuments, unpack, pack, xml, text, service_tables, macro_parts,
     check_package, serialize)
 from worker.template_library import TemplateLibrary, TemplateConflict
+from worker.reset_contract_templates import prepare_replacements, reset_documents
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = json.loads((ROOT / 'shared/templates.json').read_text(encoding='utf-8'))
@@ -75,7 +78,8 @@ class TemplateLibraryTests(unittest.TestCase):
         with self.assertRaises(TemplateConflict):
             self.library.publish(key, 1, OWNER, 'Анна', '', change)
         # The original image files are not even present after this restart.
-        restarted = TemplateLibrary(self.directory, self.directory / 'missing-bundled-files', CATALOG)
+        restarted = TemplateLibrary(self.directory, self.directory / 'missing-bundled-files', CATALOG,
+                                    allow_initialize=False)
         self.assertEqual(restarted.snapshot(key), (second, updated))
         self.assertEqual(restarted.snapshot(key, 1), (first, original))
         self.assertEqual(restarted.restore(key, 2, 1, OWNER, 'Анна')['active']['version'], 3)
@@ -266,6 +270,59 @@ class TemplateLibraryTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'restore'):
             TemplateLibrary(self.directory, ORIGINALS, CATALOG)
         self.assertFalse(self.library.path.exists())
+
+    def test_production_restart_with_empty_storage_does_not_seed_old_versions(self):
+        empty_storage = self.directory / 'empty-mount'
+        with self.assertRaisesRegex(RuntimeError, 'check the data volume'):
+            TemplateLibrary(empty_storage, ORIGINALS, CATALOG, allow_initialize=False)
+        self.assertFalse(empty_storage.exists())
+
+    def test_reset_requires_all_templates_and_removes_old_versions_and_document_history(self):
+        source = self.directory / 'replacement-input'
+        source.mkdir()
+        with self.assertRaisesRegex(TemplateError, 'passport_security'):
+            prepare_replacements(self.library, source)
+        for key in FILES:
+            _, raw = self.library.snapshot(key)
+            (source / f'{key}.docx').write_bytes(self.library.documents.clean(key, raw))
+
+        with TemporaryDirectory() as root:
+            data = Path(root) / 'contracts'
+            library = TemplateLibrary(data, ORIGINALS, CATALOG)
+            library.upload('specons', 1, OWNER, 'draft.docx', (source / 'specons.docx').read_bytes())
+            with closing(sqlite3.connect(data / 'jobs.sqlite')) as jobs, jobs:
+                jobs.executescript("CREATE TABLE jobs (status TEXT); INSERT INTO jobs VALUES ('completed');")
+            with closing(sqlite3.connect(data.parent / 'platform.sqlite')) as platform, platform:
+                platform.executescript("""
+                    CREATE TABLE workspace_document_owners (job_id TEXT);
+                    INSERT INTO workspace_document_owners VALUES ('old_job');
+                    CREATE TABLE sales_leads (id TEXT);
+                    INSERT INTO sales_leads VALUES ('keep');
+                """)
+            files = data / 'files'
+            files.mkdir()
+            (files / 'old.docm').write_bytes(b'old contract')
+            number_file = data / 'docs_numers' / 'number.txt'
+            number_file.parent.mkdir()
+            number_file.write_text('777')
+
+            replacements = prepare_replacements(library, source)
+            reset_documents(library, replacements, apply=True)
+            restarted = TemplateLibrary(data, ORIGINALS, CATALOG, allow_initialize=False)
+            self.assertTrue(all(item['versions'] == 1 and item['active']['version'] == 2
+                                for item in restarted.list()))
+            self.assertEqual(
+                macro_parts(unpack(restarted.snapshot('sout')[1])),
+                macro_parts(library.documents.donors['passport_security']),
+            )
+            self.assertIsNone(restarted.editor('specons', OWNER)['draft'])
+            self.assertFalse(files.exists())
+            self.assertEqual(number_file.read_text(), '777')
+            with closing(sqlite3.connect(data / 'jobs.sqlite')) as jobs:
+                self.assertEqual(jobs.execute('SELECT COUNT(*) FROM jobs').fetchone()[0], 0)
+            with closing(sqlite3.connect(data.parent / 'platform.sqlite')) as platform:
+                self.assertEqual(platform.execute('SELECT COUNT(*) FROM workspace_document_owners').fetchone()[0], 0)
+                self.assertEqual(platform.execute('SELECT id FROM sales_leads').fetchone()[0], 'keep')
 
     def test_concurrent_publications_cannot_overwrite_each_other(self):
         key = 'passport_security'

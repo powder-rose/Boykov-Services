@@ -20,12 +20,21 @@ npm run setup
 ```bash
 sudo chown 1000:1000 .env.contracts .env.wordstat
 sudo chmod 600 .env .env.contracts .env.wordstat
+docker volume create boykov-services_platform-data
+docker compose build documents
+docker compose run --rm --no-deps documents python -m worker.template_library initialize
 docker compose up -d --build
 docker compose ps
 curl -f http://127.0.0.1:8089/healthz
 ```
 
 Ожидаются два healthy-контейнера: `app` и `documents`. При отличающемся UID пользователя хоста не переносите ключи в общедоступные файлы; измените владельца либо используйте собственную конфигурацию Docker secrets.
+
+Создание тома и команда `initialize` нужны при первой установке на пустой
+сервер. Для существующей установки проверьте, что `PLATFORM_DATA_VOLUME`
+указывает на том с рабочими данными, если его имя отличается от
+`boykov-services_platform-data`. Если рабочая библиотека отсутствует,
+восстановите её из резервной копии.
 
 ## Nginx
 
@@ -73,6 +82,8 @@ curl -f http://127.0.0.1:8089/healthz
 
 Изменения env перечитываются при пересоздании контейнеров: `docker compose up -d --force-recreate`. Простого перезапуска Node при изменении Python-ключей недостаточно.
 
+Для обновления библиотеки договоров используйте [скрипт деплоя шаблонов](CONTRACT-TEMPLATES.md#деплой).
+
 ## Резервное копирование
 
 Пока команда не запускает новые задачи, остановите оба сервиса для согласованной копии SQLite, счётчиков и файлов. Пример сохраняет архив в текущую папку:
@@ -83,7 +94,7 @@ docker run --rm -v boykov-services_platform-data:/data:ro -v "$PWD:/backup" alpi
 docker compose start
 ```
 
-Храните архив и три env-файла в защищённом месте вне VPS. Проверяйте восстановление. Не запускайте `docker compose down -v`: эта команда удаляет рабочий том.
+Храните архив и три env-файла в защищённом месте вне VPS. Проверяйте восстановление. При собственном имени тома подставьте его в команду резервного копирования.
 
 ## Особенности миграции
 

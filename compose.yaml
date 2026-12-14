@@ -48,6 +48,7 @@ services:
     env_file: .env
     environment:
       DATA_DIR: /app/data
+      CONTRACTS_REQUIRE_TEMPLATE_LIBRARY: "1"
       TZ: Europe/Moscow
     volumes:
       - platform-data:/app/data
@@ -68,3 +69,5 @@ services:
       options: { max-size: "10m", max-file: "3" }
 volumes:
   platform-data:
+    external: true
+    name: "${PLATFORM_DATA_VOLUME:-boykov-services_platform-data}"

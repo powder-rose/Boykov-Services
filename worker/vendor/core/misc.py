@@ -2511,10 +2511,17 @@ class Miscellaneous:
                 + ', '.join(missing)
             )
 
-        # 026/027 должны быть не только в служебной таблице, но и в двух
-        # блоках реквизитов Заказчика (основной договор и соглашение ЭДО).
+        paragraphs = ' '.join(
+            ''.join(paragraph.xpath('.//w:t/text()', namespaces=namespaces))
+            for paragraph in root.xpath('.//w:p', namespaces=namespaces)
+        )
+        separate_edo_agreement = re.search(
+            r'СОГЛАШЕНИЕ\s+ОБ ИСПОЛЬЗОВАНИИ ЭЛЕКТРОННОГО ДОКУМЕНТООБОРОТА',
+            paragraphs,
+        )
+        required_occurrences = 3 if separate_edo_agreement else 2
         for key in ('autozamena_026', 'autozamena_027'):
-            if document_text.count(key) < 3:
+            if document_text.count(key) < required_occurrences:
                 raise RuntimeError(
                     f"Плейсхолдер {key} не подключён ко всем блокам "
                     "реквизитов Заказчика"
