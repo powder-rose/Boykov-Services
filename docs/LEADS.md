@@ -125,10 +125,8 @@ node /tmp/accessibility-outbox.mjs /app/data/site.sqlite /app/data/backups/pre-s
 
 ### Паспорт безопасности
 
-В `integrations/leads/patches/security-passport.patch` находится отдельный
-патч для репозитория Security-Passport, подготовленный относительно коммита
-`e58e59211aaec19881328db41bd780f3f38d7056`. Его нужно применить в том
-репозитории с `git apply --check`, проверить и включить в обычную публикацию.
+Обработчик доставки входит в основную ветку [Security-Passport](https://github.com/powder-rose/Security-Passport).
+При подключении источника опубликуйте актуальную версию этого сайта.
 
 На сервере задаётся `BOYKOV_HUB_OUTBOX` — абсолютный путь к отдельному
 постоянному журналу вне каталогов релизов. Перед ответом публичной форме
@@ -146,7 +144,7 @@ node backfill-security-outbox.mjs /existing/data/leads.jsonl /persistent/hub-out
 Пути должны соответствовать действующим `LEADS_FILE` и `BOYKOV_HUB_OUTBOX`.
 Скрипт дописывает журнал, не заменяет его. Повторы исходного номера безопасны.
 Формат агента — `security-jsonl`, источник — именно журнал доставки.
-При очередных релизах настройка и патч обработчика должны сохраняться.
+При очередных релизах сохраняйте настройку `BOYKOV_HUB_OUTBOX`.
 
 ### Запуск агента Node.js
 
