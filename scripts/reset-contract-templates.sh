@@ -29,7 +29,7 @@ for service in documents app; do
 done
 
 run_reset() {
-    docker compose run --rm -T --no-deps -v "$source_dir:/template-input:ro" +        documents python -m worker.reset_contract_templates "$1" /template-input
+    docker compose run --rm -T --no-deps -v "$source_dir:/template-input:ro" documents python -m worker.reset_contract_templates "$1" /template-input
 }
 
 docker compose build documents
