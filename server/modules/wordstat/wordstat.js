@@ -1,4 +1,4 @@
-export const PHRASE_LIMIT = 2000;
+export const PHRASE_LIMIT = 1000;
 export const isWordstatConfigured = () =>
   Boolean(process.env.WORDSTAT_API_KEY && process.env.WORDSTAT_FOLDER_ID);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
