@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { installAuth } from "./auth.js";
 import { createTechnicalModule } from "./modules/technical/index.js";
+import { createVisitRoutes } from "./modules/technical/visits.js";
 import { createLeadsModule } from "./modules/leads/index.js";
 import { createDocsCustomersModule } from "./modules/docs-customers/index.js";
 import { createStatisticsModule } from "./modules/statistics/index.js";
@@ -73,6 +74,9 @@ export async function createApp(options) {
   app.locals.technical = technical;
   app.post("/hooks/technical/sync", technical.webhook);
   technical.registerPushHooks(app);
+  const worker = options.worker || workerClient(options);
+  const visits = createVisitRoutes(technical.store, worker, options.technicalEnv || process.env);
+  visits.registerBot(app);
   const statistics = await createStatisticsModule(db, options);
   app.locals.statistics = statistics;
   statistics.registerTilda(app);
@@ -109,7 +113,7 @@ export async function createApp(options) {
   statistics.register(app);
   leads.register(app);
   technical.registerRoutes(app);
-  const worker = options.worker || workerClient(options);
+  visits.registerWeb(app);
   const personal = createPersonalModule(db, { worker, now: options.now });
   personal.register(app);
   const store = await createBatchStore({

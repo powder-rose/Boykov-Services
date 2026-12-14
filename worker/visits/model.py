@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, replace
+import re
+
+MONTHS = ('Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь')
+MONTH_ALIASES = ('янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сент', 'окт', 'ноя', 'дек')
+
+
+@dataclass(frozen=True)
+class Site:
+    code: str
+    title: str
+    address: str
+    city: str
+    electrician: str
+    comment: str
+    status: str
+    sheet_row: int
+
+
+@dataclass(frozen=True)
+class Totals:
+    planned: int = 0
+    active: int = 0
+    pending: int = 0
+    sent: int = 0
+    unknown: int = 0
+    paused: int = 0
+    closed: int = 0
+
+    @property
+    def completion(self):
+        return self.sent / self.active * 100 if self.active else 0.0
+
+
+@dataclass(frozen=True)
+class MonthlyReport:
+    month: str
+    year: int
+    sheet: str
+    source: str
+    modified: str
+    sites: tuple[Site, ...]
+    duplicates: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def totals(self):
+        return counts(self.sites)
+
+    @property
+    def active_sites(self):
+        return tuple(s for s in self.sites if s.status in ('pending', 'sent', 'unknown'))
+
+    def by_city(self):
+        return group_sites(self.active_sites, lambda s: normalize_city(s.city))
+
+    def by_electrician(self):
+        return group_sites(self.active_sites, lambda s: s.electrician or 'Не указано')
+
+
+def counts(sites):
+    tally = defaultdict(int)
+    for site in sites:
+        tally[site.status] += 1
+    active = sum(tally[s] for s in ('pending', 'sent', 'unknown'))
+    return Totals(active + tally['paused'] + tally['closed'], active, tally['pending'],
+                  tally['sent'], tally['unknown'], tally['paused'], tally['closed'])
+
+
+def group_sites(sites, key):
+    groups = defaultdict(list)
+    for site in sites:
+        groups[key(site)].append(site)
+    return sorted(((name, tuple(items)) for name, items in groups.items()),
+                  key=lambda g: (-counts(g[1]).pending, -len(g[1]), g[0].casefold()))
+
+
+def normalize_city(raw):
+    s = ' '.join((raw or '').strip().split())
+    key = s.casefold().replace('ё', 'е')
+    if not key or key in ('не указано', '(город не указан)', '-'):
+        return 'Не указано'
+    if key in ('москва', 'г. москва', 'г.москва'):
+        return 'Москва'
+    if key in ('санкт-петербург', 'г. санкт-петербург', 'спб', 'питер'):
+        return 'Санкт-Петербург'
+    if re.match(r'^м\s*\.\s*о\s*\.', key) or key in ('мо', 'м.о.', 'московская область') or key.startswith('московская область'):
+        return 'Московская область'
+    if key == 'ленинградская область':
+        return 'Ленинградская область'
+    if key == 'краснодар, адыгея':
+        return 'Краснодар / Адыгея (уточнить)'
+    if key == 'ростов-на-дону':
+        return 'Ростов-на-Дону'
+    return s.title()
+
+
+def status_from_comment(comment):
+    text = ' '.join((comment or '').casefold().replace('ё', 'е').split())
+    if re.search(r'\bне\s+работаем\b', text):
+        return 'closed'
+    if re.search(r'\b(?:объект|магазин|организация|помещение)\s+закрыт(?:о|а|ы)?\b', text) or re.match(r'^закрыт(?:о|а|ы)?\b', text):
+        return 'closed'
+    if re.search(r'\bна\s+паузе\b', text) and not re.search(r'\bне\s+на\s+паузе\b|\bснят\w*\s+с\s+паузы\b', text):
+        return 'paused'
+    if re.match(r'^пауза(?:\b|\s|[!.,;:])', text) or re.match(r'^(?:то|обслуживание|работы)\s+приостановлен\w*\b', text):
+        return 'paused'
+    return None
+
+
+def classify_fill(rgb):
+    text = (rgb or '').lstrip('#')
+    if not re.fullmatch(r'[0-9a-fA-F]{6}', text):
+        return 'unknown'
+    r, g, b = (int(text[i:i+2], 16) for i in (0, 2, 4))
+    if g >= 95 and g-r >= 10 and g-b >= 12:
+        return 'pending'
+    if r >= 145 and g >= 120 and r-b >= 33 and g-b >= 24 and r >= g-22:
+        return 'sent'
+    return 'unknown'
+
+
+def header_key(value):
+    return re.sub(r'[^а-яёa-z0-9]', '', value.strip().lower())
+
+
+def valid_code(value):
+    return bool(re.fullmatch(r'[A-ZА-ЯЁ]{1,6}\d{1,9}[A-ZА-ЯЁ\d]{0,6}', value))
+
+
+def read_registry(rows, fills, month, year, captured_at):
+    if month not in MONTHS or not 2000 <= year <= 2100:
+        raise ValueError('Некорректный период ТО.')
+    if not rows or len(rows) != len(fills) or any(len(row) != len(fill) for row, fill in zip(rows, fills)):
+        raise ValueError('Значения и цвета реестра не совпадают.')
+    aliases = {'code': ('код', 'кодобъекта'), 'city': ('город',), 'electrician': ('электрики',),
+               'comment': ('комментарий',), 'title': ('объект', 'наименованиеобъекта'), 'address': ('адрес',),
+               'month': (month.lower(), MONTH_ALIASES[MONTHS.index(month)])}
+    cols = None
+    for i, header in enumerate(rows[:30]):
+        keys = [header_key(h) for h in header]
+        if not any(key in keys for key in aliases['code']):
+            continue
+        cols = {field: next((j for j, key in enumerate(keys) if key in names), None) for field, names in aliases.items()}
+        if any(cols[field] is None for field in ('code', 'city', 'electrician', 'comment', 'month')):
+            raise ValueError('В реестре отсутствуют обязательные столбцы выбранного месяца.')
+        start = i+1
+        break
+    if cols is None:
+        raise ValueError('Не найдена шапка реестра ТО.')
+    sites = {}
+    codes = defaultdict(list)
+    warnings, duplicates = [], []
+    for index in range(start, len(rows)):
+        row = rows[index]
+        number = index+1
+
+        def val(field):
+            col = cols[field]
+            return row[col].strip() if col is not None and col < len(row) else ''
+
+        code, mark = val('code').upper(), val('month')
+        title, address = val('title'), val('address')
+        key = (code, ' '.join(title.casefold().split()), ' '.join(address.casefold().split()))
+        if valid_code(code):
+            codes[code].append((number, key))
+        if not mark:
+            continue
+        if not valid_code(code):
+            warnings.append(f'Строка {number}: отметка ТО без корректного кода объекта.')
+            continue
+        comment = val('comment')
+        status = status_from_comment(comment) or classify_fill(fills[index][cols['month']])
+        site = Site(code, title, address, val('city'), val('electrician') or 'Не указано', comment, status, number)
+        previous = sites.get(key)
+        if previous is None:
+            sites[key] = site
+            continue
+        duplicates.append(f'{code}, строки {previous.sheet_row} и {number}: одинаковый объект, учитывается один раз.')
+        if previous.city != site.city or previous.electrician != site.electrician:
+            duplicates.append(f'{code}: различается назначение города или электрика; требуется проверка.')
+        if previous.status != site.status:
+            sites[key] = replace(previous, status='unknown')
+            duplicates.append(f'{code}: противоречивые статусы; требуется проверка.')
+    for code, entries in codes.items():
+        if len(entries) > 1:
+            numbers = ', '.join(str(entry[0]) for entry in entries)
+            duplicates.append(f'{code}: повторяется в строках {numbers}.')
+    return MonthlyReport(month, year, 'СЭР ТО МСК РЕГИОНЫ', 'СЭР ТО МСК РЕГИОНЫ (Google)',
+                         captured_at, tuple(sites.values()), tuple(duplicates), tuple(warnings))

@@ -8,6 +8,7 @@ import { api, post, dateTime, errorText } from "../api";
 import { Notice, TitleDot } from "../components/Common";
 import "./technical.css";
 import PhotoPdfResource from "../features/photo-pdf/PhotoPdf";
+import VisitControl from "../features/visit-control/VisitControl";
 
 type Field = { key: string; label: string; sourceIndex: number; targetIndex: number | null };
 type CustomColumn = { id: string; title: string; sortOrder: number; createdAt: string };
@@ -770,6 +771,7 @@ export default function Technical() {
     </div>
 
     <PhotoPdfResource />
+    <VisitControl />
 
     {error && <Notice tone="error">{error}</Notice>}
     {meta?.lastError && !meta.syncHealth?.lastError && <Notice tone="error">Ошибка последней синхронизации: {meta.lastError}. Ранее загруженные данные сохранены.</Notice>}
