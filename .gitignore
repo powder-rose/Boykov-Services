@@ -20,5 +20,7 @@ playwright-report/
 test-results/
 coverage/
 *.tsbuildinfo
+/_patch-*/
+/.tech-test-backups/
 integrations/dzen/server/seccomp_profile.json
 integrations/dzen/server/seccomp-*
