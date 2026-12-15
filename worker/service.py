@@ -193,7 +193,7 @@ def run_job(job_id, action):
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 register_template_routes(app, template_library)
-register_visit_routes(app, ROOT / os.getenv('DATA_DIR', 'data'))
+register_visit_routes(app, ROOT / os.getenv('DATA_DIR', 'data'), os.getenv('TECH_VISITS_SOURCE_SPREADSHEET_ID', ''))
 
 @app.middleware('http')
 async def authorize(request: Request, call_next):

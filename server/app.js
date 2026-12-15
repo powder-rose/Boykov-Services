@@ -76,6 +76,7 @@ export async function createApp(options) {
   technical.registerPushHooks(app);
   const worker = options.worker || workerClient(options);
   const visits = createVisitRoutes(technical.store, worker, options.technicalEnv || process.env);
+  visits.registerImport(app);
   visits.registerBot(app);
   const statistics = await createStatisticsModule(db, options);
   app.locals.statistics = statistics;

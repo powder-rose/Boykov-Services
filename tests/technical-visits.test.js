@@ -6,6 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createTechnicalStore } from "../server/modules/technical/store.js";
+import { VISIT_SHEET_ID } from "../server/modules/technical/visit-import.js";
 import {
   createTechnicalPushReceiver,
   technicalSourceKeys,
@@ -13,6 +14,8 @@ import {
 import { createApp } from "../server/app.js";
 
 const token = "t".repeat(48);
+const sourceToken = "s".repeat(48);
+const spreadsheetId = "sample-visit-spreadsheet-id-for-test";
 const main = "workbook:723255987";
 const mainRows = [
   ["КОД", "город", "электрики", "КОММЕНТАРИЙ", "Объект", "Адрес", "ноябрь"],
@@ -29,67 +32,54 @@ const allSources = Object.fromEntries(
   ]),
 );
 
-function importSource(receiver, backgrounds = undefined, split = false) {
+function importLegacySource(receiver) {
   const runId = randomUUID();
   receiver.start({
     runId,
-    expected: Object.fromEntries(
-      Object.keys(allSources).map((k) => [k, k === main && split ? 2 : 1]),
-    ),
+    expected: Object.fromEntries(Object.keys(allSources).map((k) => [k, 1])),
   });
   for (const [key, rows] of Object.entries(allSources)) {
-    if (key === main && split) {
-      receiver.chunk({
-        runId,
-        key,
-        index: 0,
-        rows: [rows[0]],
-        fills: backgrounds && [backgrounds[0]],
-      });
-      receiver.chunk({ runId, key, index: 1, rows: [rows[1]] });
-    } else
-      receiver.chunk({
-        runId,
-        key,
-        index: 0,
-        rows,
-        ...(key === main && backgrounds ? { fills: backgrounds } : {}),
-      });
+    receiver.chunk({
+      runId,
+      key,
+      index: 0,
+      rows,
+      ...(key === main ? { fills } : {}),
+    });
   }
   return receiver.commit({ runId });
 }
 
-test("Google colors are captured atomically, never from local decorative colors", () => {
+test("technical and legacy snapshots cannot become the linked registry", () => {
   const db = new DatabaseSync(":memory:");
   try {
     const store = createTechnicalStore(db);
-    const receiver = createTechnicalPushReceiver(store);
-    importSource(receiver);
-    assert.equal(store.visitSource(), null);
-    importSource(receiver, fills);
-    const source = store.visitSource();
-    assert.deepEqual(source.rows, mainRows);
-    assert.deepEqual(source.fills, fills);
-    assert.throws(
-      () => importSource(receiver, fills, true),
-      (e) => e.status === 422,
+    db.exec(`CREATE TABLE technical_visit_source (id, captured_at, rows_json, fills_json);
+      INSERT INTO technical_visit_source VALUES (1, 'old', '[]', '[]');`);
+    importLegacySource(createTechnicalPushReceiver(store));
+    assert.equal(store.visitSource(spreadsheetId, VISIT_SHEET_ID), null);
+    assert.equal(
+      db.prepare("SELECT captured_at FROM technical_visit_source").get()
+        .captured_at,
+      "old",
     );
-    assert.deepEqual(store.visitSource(), source);
-    importSource(receiver);
-    assert.deepEqual(store.visitSource(), source);
   } finally {
     db.close();
   }
 });
 
-test("bot API has an independent bearer token; workspace APIs require sessions", async (t) => {
+test("only a complete import from the configured workbook and tab feeds the bot and workspace", async (t) => {
   const dataDir = await mkdtemp(path.join(tmpdir(), "boykov-visits-"));
   const calls = [];
   const app = await createApp({
     dataDir,
     allowedOrigins: [],
     secureCookies: false,
-    technicalEnv: { TECH_VISITS_BOT_TOKEN: token },
+    technicalEnv: {
+      TECH_VISITS_BOT_TOKEN: token,
+      TECH_VISITS_SOURCE_TOKEN: sourceToken,
+      TECH_VISITS_SOURCE_SPREADSHEET_ID: spreadsheetId,
+    },
     disableTechnicalTimer: true,
     disableTechnicalStartupSync: true,
     worker: async (route, options) => {
@@ -112,6 +102,12 @@ test("bot API has an independent bearer token; workspace APIs require sessions",
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json",
   };
+  const postImport = (action, data, bearer = sourceToken) =>
+    fetch(`${hook}/import/${action}`, {
+      method: "POST",
+      headers: { ...headers, Authorization: `Bearer ${bearer}` },
+      body: JSON.stringify(data),
+    });
   assert.equal((await fetch(hook + "/source")).status, 403);
   assert.equal(
     (await fetch(url + "/api/technical/visits/source", { headers })).status,
@@ -128,7 +124,55 @@ test("bot API has an independent bearer token; workspace APIs require sessions",
     ).status,
     503,
   );
-  importSource(createTechnicalPushReceiver(app.locals.technical.store), fills);
+  const runId = randomUUID();
+  const start = {
+    runId,
+    spreadsheetId,
+    sheetId: VISIT_SHEET_ID,
+    expectedRows: 2,
+    expectedParts: 2,
+    width: mainRows[0].length,
+  };
+  assert.equal((await postImport("start", start, token)).status, 403);
+  assert.equal(
+    (await postImport("start", { ...start, sheetId: 0 })).status,
+    403,
+  );
+  assert.equal(
+    (await postImport("start", { ...start, spreadsheetId: "another-book" }))
+      .status,
+    403,
+  );
+  assert.equal((await postImport("start", start)).status, 200);
+  assert.equal(
+    (
+      await postImport("chunk", {
+        runId,
+        index: 1,
+        rows: [mainRows[1]],
+        fills: [fills[1]],
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await postImport("commit", { runId })).status, 422);
+  assert.equal(
+    app.locals.technical.store.visitSource(spreadsheetId, VISIT_SHEET_ID),
+    null,
+  );
+  assert.equal(
+    (
+      await postImport("chunk", {
+        runId,
+        index: 0,
+        rows: [mainRows[0]],
+        fills: [fills[0]],
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await postImport("commit", { runId })).status, 200);
+  importLegacySource(createTechnicalPushReceiver(app.locals.technical.store));
   assert.equal(
     (
       await fetch(hook + "/refresh", {

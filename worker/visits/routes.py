@@ -1,5 +1,6 @@
 from dataclasses import asdict
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 from zoneinfo import ZoneInfo
@@ -37,8 +38,9 @@ def snapshot_payload(info):
     return data
 
 
-def register_visit_routes(app, data_dir):
-    archive = ReportArchive(Path(data_dir) / 'technical-visits')
+def register_visit_routes(app, data_dir, spreadsheet_id=''):
+    source_key = sha256(spreadsheet_id.strip().encode()).hexdigest()[:16]
+    archive = ReportArchive(Path(data_dir) / 'technical-visits' / f'registry-{source_key}')
     lock = Lock()
 
     def report_data(snapshot_id):

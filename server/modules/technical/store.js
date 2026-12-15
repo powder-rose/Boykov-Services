@@ -51,9 +51,10 @@ export function createTechnicalStore(db) {
     CREATE TABLE IF NOT EXISTS technical_source_data (
       source_key TEXT PRIMARY KEY, rows_json TEXT NOT NULL, updated_at TEXT NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS technical_visit_source (
-      id INTEGER PRIMARY KEY CHECK(id = 1), captured_at TEXT NOT NULL,
-      rows_json TEXT NOT NULL, fills_json TEXT NOT NULL
+    CREATE TABLE IF NOT EXISTS technical_visit_registry (
+      spreadsheet_id TEXT NOT NULL, sheet_id INTEGER NOT NULL, captured_at TEXT NOT NULL,
+      rows_json TEXT NOT NULL, fills_json TEXT NOT NULL,
+      PRIMARY KEY (spreadsheet_id, sheet_id)
     );
     CREATE TABLE IF NOT EXISTS technical_custom_columns (
       id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, sort_order INTEGER NOT NULL,
@@ -103,7 +104,7 @@ export function createTechnicalStore(db) {
   const setMeta = (key, value) => db.prepare(`INSERT INTO technical_meta VALUES (?, ?)
     ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(key, String(value));
 
-  function commitSnapshot(snapshot, sourceRows = null, { accountingUpdated = false, accountingReconciled = false, visitSource = null } = {}) {
+  function commitSnapshot(snapshot, sourceRows = null, { accountingUpdated = false, accountingReconciled = false } = {}) {
     db.exec('BEGIN IMMEDIATE');
     try {
       db.exec('DELETE FROM technical_rows; DELETE FROM technical_sheets;');
@@ -116,10 +117,6 @@ export function createTechnicalStore(db) {
         for (const [key, rows] of Object.entries(sourceRows))
           sourceInsert.run(key, toJSON(rows), snapshot.updatedAt);
       }
-      if (visitSource) db.prepare(`INSERT INTO technical_visit_source VALUES (1,?,?,?)
-        ON CONFLICT(id) DO UPDATE SET captured_at=excluded.captured_at,
-        rows_json=excluded.rows_json,fills_json=excluded.fills_json`)
-        .run(snapshot.updatedAt,toJSON(visitSource.rows),toJSON(visitSource.fills));
       setMeta('updatedAt', snapshot.updatedAt);
       setMeta('counts', toJSON(snapshot.counts));
       setMeta('lastError', '');
@@ -144,9 +141,16 @@ export function createTechnicalStore(db) {
     if (items.length !== TECH_TABS.length + 1) return null;
     return Object.fromEntries(items.map(r => [r.source_key, fromJSON(r.rows_json, [])]));
   };
-  const visitSource = () => {
-    const row = db.prepare('SELECT * FROM technical_visit_source WHERE id=1').get();
+  const visitSource = (spreadsheetId, sheetId) => {
+    const row = db.prepare('SELECT * FROM technical_visit_registry WHERE spreadsheet_id=? AND sheet_id=?')
+      .get(spreadsheetId, sheetId);
     return row ? {capturedAt:row.captured_at,rows:fromJSON(row.rows_json),fills:fromJSON(row.fills_json)} : null;
+  };
+  const saveVisitSource = ({spreadsheetId, sheetId, capturedAt, rows, fills}) => {
+    db.prepare(`INSERT INTO technical_visit_registry VALUES (?,?,?,?,?)
+      ON CONFLICT(spreadsheet_id,sheet_id) DO UPDATE SET captured_at=excluded.captured_at,
+        rows_json=excluded.rows_json,fills_json=excluded.fills_json`)
+      .run(spreadsheetId,sheetId,capturedAt,toJSON(rows),toJSON(fills));
   };
 
   const deserialize = (r) => r && ({
@@ -456,7 +460,7 @@ export function createTechnicalStore(db) {
     .run(Date.now()+15*60*1000,login);
   const resetLogin = (login) => db.prepare('UPDATE technical_users SET failed=0,blocked_until=0 WHERE login=?').run(login);
   const usersCount = () => db.prepare('SELECT count(*) AS n FROM technical_users WHERE active=1').get().n;
-  return { commitSnapshot, sourceSnapshot, visitSource, readRow, allRows, recordDetail, snapshotSheets, addNote, editCell,
+  return { commitSnapshot, sourceSnapshot, visitSource, saveVisitSource, readRow, allRows, recordDetail, snapshotSheets, addNote, editCell,
     customColumnsFor, archivedCustomColumnsFor, columnColors, addCustomColumn,
     archiveCustomColumn, restoreCustomColumn, setColumnColor, setCellColor, editCustomCell,
     meta,setMeta,createUser,findUser,authSession,createSession,deleteSession,failedLogin,resetLogin,usersCount,
