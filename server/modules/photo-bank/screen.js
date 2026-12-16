@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { visionMessage } from "./vision.js";
 
 // Heuristic only. Even a successful AI description never publishes a photo.
 export async function inspectMailPhoto(bytes, describe) {
@@ -52,10 +53,12 @@ export async function inspectMailPhoto(bytes, describe) {
 export function startScreening(store, describe) {
   let stopped = false;
   let issue = "";
+  let afterFailure = null;
   async function step() {
     let delay = 2000;
+    let id;
     try {
-      const id = store.nextForCheck(Boolean(describe));
+      id = store.nextForCheck(Boolean(describe), afterFailure);
       if (id) {
         const { category, alt } = await inspectMailPhoto(
           store.get(id, false),
@@ -66,8 +69,11 @@ export function startScreening(store, describe) {
         delay = describe ? 1000 : 50;
       }
       issue = "";
-    } catch {
-      issue = "Автоотбор приостановлен. Повтор через минуту.";
+    } catch (error) {
+      // Keep the failed photo pending, but let other photos go first.
+      afterFailure = id ?? null;
+      issue =
+        visionMessage(error?.code) + " Автоотбор продолжится через минуту.";
       delay = 60000;
     }
     if (!stopped) timer = setTimeout(step, delay).unref();

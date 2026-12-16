@@ -126,16 +126,17 @@ export function photoStore(db, limit = QUOTA) {
         )
         .run(id).changes;
     },
-    nextForCheck(online = false) {
+    nextForCheck(online = false, afterFailure = null) {
       return (
         db
           .prepare(
             `SELECT id FROM lab_photos
         WHERE ((source='mail' AND protected=0) OR source='verified') AND approved=0 AND
         (category='pending' OR (?=1 AND category='checked'))
-        ORDER BY category='pending' DESC,rowid`,
+        ORDER BY rowid <= coalesce((SELECT rowid FROM lab_photos WHERE id=?), 0),
+        category='pending' DESC,rowid`,
           )
-          .get(Number(online))?.id || null
+          .get(Number(online), afterFailure)?.id || null
       );
     },
     eligible(id) {
