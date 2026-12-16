@@ -14,6 +14,7 @@ import {
   CircleHelp,
   FileText,
   History as HistoryIcon,
+  CalendarCheck,
   ClipboardList,
   Inbox,
   LayoutDashboard,
@@ -45,6 +46,7 @@ import Statistics from "./pages/Statistics";
 import DocsCustomers from "./pages/DocsCustomers";
 import type { Dashboard, Job, Page, System, Session } from "./types";
 const Dzen = lazy(() => import("./pages/Dzen"));
+const VisitControl = lazy(() => import("./features/visit-control/VisitControl"));
 const navigation = [
   { id: "cabinet", label: "Мой кабинет", icon: UserRound },
   { id: "overview", label: "Обзор", icon: LayoutDashboard },
@@ -55,6 +57,7 @@ const navigation = [
     group: "СЕРВИСЫ КОМПАНИИ",
   },
   { id: "technical", label: "Техотдел", icon: ClipboardList },
+  { id: "technical-visits", label: "Контроль объездов", icon: CalendarCheck },
   { id: "leads", label: "Заявки", icon: Inbox },
   { id: "docs-customers", label: "Клиенты BoykovDocs", icon: ContactRound },
   { id: "statistics", label: "Статистика", icon: BarChart3 },
@@ -408,8 +411,15 @@ export default function App() {
             />
           </div>
           <div hidden={page !== "technical"} className="page">
-            <Technical />
+            <Technical onOpenVisits={() => navigate("technical-visits")} />
           </div>
+          {page === "technical-visits" && (
+            <div className="page">
+              <Suspense fallback={<Loading />}>
+                <VisitControl />
+              </Suspense>
+            </div>
+          )}
           <div hidden={page !== "docs-customers"} className="page">
             <DocsCustomers
               active={page === "docs-customers"}

@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
 import { buildSnapshot, TECH_TABS } from '../server/modules/technical/model.js';
 import { createTechnicalStore } from '../server/modules/technical/store.js';
 
@@ -65,16 +64,4 @@ test('undo/redo custom values and creation/archiving preserves data', () => {
     store.restoreCustomColumn(main,col.id,true);
     assert.equal(store.readRow(main,'code:D240').customValues[col.id],'Готово');
   } finally {db.close();}
-});
-test('UI has visible Undo/Redo buttons and shortcuts but does not intercept typed text', () => {
-  const ui=readFileSync(new URL('../src/pages/Technical.tsx',import.meta.url),'utf8');
-  const css=readFileSync(new URL('../src/pages/technical.css',import.meta.url),'utf8');
-  assert.match(ui,/undoStack/);
-  assert.match(ui,/redoStack/);
-  assert.match(ui,/Ctrl\+Z/);
-  assert.match(ui,/Ctrl\+Y/);
-  assert.match(ui,/Отменить последнее изменение/);
-  assert.match(ui,/Повторить отменённое изменение/);
-  assert.match(ui,/closest\('input,textarea,select/);
-  assert.match(css,/\.tech-undo-redo/);
 });

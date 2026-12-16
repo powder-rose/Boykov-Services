@@ -2,7 +2,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   FileText,
-  ClipboardList,
+  CalendarCheck,
   Search,
   Sparkles,
   MoveUpRight,
@@ -126,23 +126,22 @@ export default function Overview({
         </button>
         <button
           className="service-card service-pink"
-          onClick={() => navigate("technical")}
+          onClick={() => navigate("technical-visits")}
         >
           <div className="service-top">
             <span className="service-icon">
-              <ClipboardList size={25} strokeWidth={1.6} />
+              <CalendarCheck size={25} strokeWidth={1.6} />
             </span>
             <span className="card-tag">ТЕХОТДЕЛ</span>
             <ArrowUpRight className="service-arrow" size={24} />
           </div>
-          <h3>Объекты и допработы</h3>
+          <h3>Контроль объездов</h3>
           <p>
-            Семь рабочих разделов, сверка с бухгалтерией, заметки и история
-            команды.
+            План и выполнение выездов по городам и электрикам.
           </p>
           <div className="service-bottom">
             <span className="availability">
-              Данные из Google · правки внутри сервиса
+              Реестр Google · отчёты Word
             </span>
             <ArrowRight size={20} />
           </div>

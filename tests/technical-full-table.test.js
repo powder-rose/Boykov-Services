@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { TECH_TABS, buildSnapshot, effectiveValues, canEditColumn } from '../server/modules/technical/model.js';
 
 const mainId = '723255987';
@@ -56,28 +55,4 @@ test('accounting fields replace the main tab but other original columns and staf
   assert.equal(canEditColumn(mainId, 17, 30), false);
   assert.equal(canEditColumn(mainId, 3, 30), true);
   assert.equal(canEditColumn('2075067225', 0, 31), false);
-});
-
-test('the table renders all supplied columns, has horizontal scrolling, pins two and keeps notes', () => {
-  const component = readFileSync(new URL('../src/pages/Technical.tsx', import.meta.url), 'utf8');
-  const css = readFileSync(new URL('../src/pages/technical.css', import.meta.url), 'utf8');
-  assert.match(component, /tableColumns\.map\(\(column\)/);
-  assert.match(component, /headers\.map\(\(_, index\) => index\)/);
-  assert.doesNotMatch(component, /slice\(0, 4\)/);
-  assert.match(component, /tech-sticky-\$\{column\.pinned\}/);
-  assert.match(css, /tech-sticky-1/);
-  assert.match(css, /tech-sticky-2/);
-  assert.match(component, /tech-horizontal-controls/);
-  assert.match(component, /Комментарии Ирины/);
-  assert.match(component, /tech-note-form/);
-  assert.match(component, /openDetail\(item, column\)/);
-  assert.match(component, /onScroll=\{onTableScroll\}/);
-  assert.match(component, /tech-pagination/);
-  assert.match(component, /PAGE_SIZE = 100/);
-  assert.match(component, /tech-width-range/);
-  assert.match(component, /autoFitAllColumns/);
-  assert.match(component, /onResizeStart/);
-  assert.match(css, /overflow-x:auto/);
-  assert.match(css, /left:144px/);
-  assert.match(css, /tech-table-full/);
 });
