@@ -1,24 +1,17 @@
 from dataclasses import asdict
 from datetime import datetime
-from hashlib import sha256
-from pathlib import Path
 from threading import Lock
-from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from .archive import ReportArchive
-from .model import MONTHS, counts, normalize_city, read_registry
-from .word import render_word_report
+from .model import MONTHS, counts, normalize_city
+from .reports import MOSCOW, TEMPLATE, DOCX_LAYOUT, visit_archive, capture_google, snapshot_docx
 from .history_word import render_comparison
 from .xlsx import read_xlsx
 
-MOSCOW = ZoneInfo('Europe/Moscow')
-TEMPLATE = Path(__file__).parent / 'assets' / 'report_template.docx'
 DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-DOCX_LAYOUT = 'a4-v2'
 
 
 class CaptureRequest(BaseModel):
@@ -41,8 +34,7 @@ def snapshot_payload(info):
 
 
 def register_visit_routes(app, data_dir, spreadsheet_id=''):
-    source_key = sha256(spreadsheet_id.strip().encode()).hexdigest()[:16]
-    archive = ReportArchive(Path(data_dir) / 'technical-visits' / f'registry-{source_key}')
+    archive = visit_archive(data_dir, spreadsheet_id)
     lock = Lock()
 
     def report_data(snapshot_id):
@@ -68,9 +60,8 @@ def register_visit_routes(app, data_dir, spreadsheet_id=''):
         if captured.year != data.year:
             raise HTTPException(409, 'Для этого года используйте архив: текущий реестр нельзя выдавать за прошлый год.')
         try:
-            report = read_registry(data.rows, data.fills, MONTHS[data.month-1], data.year, captured.isoformat())
             with lock:
-                info = archive.capture(report, source_kind='google', captured_at=captured.isoformat(timespec='seconds'))
+                info = capture_google(archive, data.rows, data.fills, data.month, captured)
             return {**report_data(info.id), 'sourceAt': captured.isoformat(timespec='seconds')}
         except ValueError as error:
             raise HTTPException(422, str(error))
@@ -100,14 +91,7 @@ def register_visit_routes(app, data_dir, spreadsheet_id=''):
     def docx(snapshot_id: int):
         try:
             with lock:
-                info = archive.info(snapshot_id)
-                kind = f'daily-{DOCX_LAYOUT}'
-                path = archive.existing_report(snapshot_id, kind)
-                if path is None:
-                    previous_path = archive.report_path(snapshot_id)
-                    path = previous_path.parent / DOCX_LAYOUT / previous_path.name
-                    render_word_report(archive.load(snapshot_id), path, TEMPLATE, as_of=info.captured_at)
-                    archive.register_report(snapshot_id, path, kind)
+                path = snapshot_docx(archive, snapshot_id)
             return FileResponse(path, media_type=DOCX_TYPE, filename=path.name)
         except KeyError:
             raise HTTPException(404, 'Снимок не найден.')
