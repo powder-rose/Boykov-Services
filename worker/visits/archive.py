@@ -14,7 +14,7 @@ from pathlib import Path
 import sqlite3
 from contextlib import contextmanager
 
-from .model import MonthlyReport, Site, counts, normalize_city, MONTHS
+from .model import ACTIVE_STATUSES, COMPLETED_STATUSES, MonthlyReport, Site, counts, normalize_city, MONTHS
 
 
 def default_archive_root() -> Path:
@@ -41,6 +41,11 @@ class SnapshotInfo:
     unknown: int
     fingerprint: str
     source_kind: str
+    without_report: int = 0
+
+    @property
+    def completed(self):
+        return self.sent + self.without_report
 
 
 @dataclass(frozen=True)
@@ -59,6 +64,8 @@ class Comparison:
     resumed: int
     changed_electrician: int
     changed_city: int
+    became_completed: int
+    reports_finished: int
 
     @property
     def text(self) -> str:
@@ -68,10 +75,12 @@ class Comparison:
                 f'Снимок 1: {a}; снимок 2: {b}\n'
                 f'Не объехали: {self.started_pending} → {self.ended_pending} '
                 f'({self.ended_pending - self.started_pending:+d})\n'
-                f'Объехали: {self.started_sent} → {self.ended_sent} '
-                f'({self.ended_sent - self.started_sent:+d})\n'
-                f'Переход зелёный → жёлтый: {self.became_sent}; '
-                f'жёлтый → зелёный: {self.became_pending}\n'
+                f'Объехали: {self.earlier.completed} → {self.later.completed} '
+                f'({self.later.completed - self.earlier.completed:+d})\n'
+                f'Из них без отчёта: {self.earlier.without_report} → {self.later.without_report}\n'
+                f'Объехали из ожидавших выезда: {self.became_completed}; '
+                f'вернулись к ожиданию выезда: {self.became_pending}\n'
+                f'Отчётов по ранее выполненным выездам: {self.reports_finished}\n'
                 f'Новых в плане: {self.new_scheduled}; выбыли из плана: {self.no_longer_scheduled}\n'
                 f'Перешли на паузу: {self.became_paused}; вернулись с паузы: {self.resumed}\n'
                 f'Изменено закрепление электрика: {self.changed_electrician}; '
@@ -175,7 +184,7 @@ class ReportArchive:
         data = json.loads(row[6])
         totals = counts(Site(**s) for s in data['sites'])
         return SnapshotInfo(row[0],row[1],row[2],row[3],totals.planned,totals.pending,
-                            totals.sent,totals.paused,totals.closed,totals.unknown,row[4],row[5])
+                            totals.sent,totals.paused,totals.closed,totals.unknown,row[4],row[5],totals.without_report)
 
     def load(self, snapshot_id: int) -> MonthlyReport:
         with self._connect() as db:
@@ -221,11 +230,13 @@ class ReportArchive:
         return Comparison(a,b,a.pending,b.pending,a.sent,b.sent,
                           len(set(sb)-set(sa)),len(set(sa)-set(sb)),
                           sum(sa[k].status=='pending' and sb[k].status=='sent' for k in matched),
-                          sum(sa[k].status=='sent' and sb[k].status=='pending' for k in matched),
+                          sum(sa[k].status in COMPLETED_STATUSES and sb[k].status=='pending' for k in matched),
                           sum(sa[k].status!='paused' and sb[k].status=='paused' for k in matched),
-                          sum(sa[k].status=='paused' and sb[k].status in ('pending','sent','unknown') for k in matched),
+                          sum(sa[k].status=='paused' and sb[k].status in ACTIVE_STATUSES for k in matched),
                           sum(sa[k].electrician!=sb[k].electrician for k in matched),
-                          sum(normalize_city(sa[k].city)!=normalize_city(sb[k].city) for k in matched))
+                          sum(normalize_city(sa[k].city)!=normalize_city(sb[k].city) for k in matched),
+                          sum(sa[k].status=='pending' and sb[k].status in COMPLETED_STATUSES for k in matched),
+                          sum(sa[k].status=='without_report' and sb[k].status=='sent' for k in matched))
 
     def report_path(self, snapshot_id: int, kind: str = 'daily') -> Path:
         s = self.info(snapshot_id)

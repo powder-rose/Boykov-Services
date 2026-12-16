@@ -18,6 +18,7 @@ from .xlsx import read_xlsx
 MOSCOW = ZoneInfo('Europe/Moscow')
 TEMPLATE = Path(__file__).parent / 'assets' / 'report_template.docx'
 DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+DOCX_LAYOUT = 'a4-v2'
 
 
 class CaptureRequest(BaseModel):
@@ -29,11 +30,12 @@ class CaptureRequest(BaseModel):
 
 
 def total_payload(total):
-    return {**asdict(total), 'completion': round(total.completion, 1)}
+    return {**asdict(total), 'completed': total.completed, 'completion': round(total.completion, 1)}
 
 
 def snapshot_payload(info):
     data = asdict(info)
+    data['completed'] = info.completed
     data['monthNumber'] = MONTHS.index(info.month)+1
     return data
 
@@ -99,11 +101,13 @@ def register_visit_routes(app, data_dir, spreadsheet_id=''):
         try:
             with lock:
                 info = archive.info(snapshot_id)
-                path = archive.existing_report(snapshot_id)
+                kind = f'daily-{DOCX_LAYOUT}'
+                path = archive.existing_report(snapshot_id, kind)
                 if path is None:
-                    path = archive.report_path(snapshot_id)
+                    previous_path = archive.report_path(snapshot_id)
+                    path = previous_path.parent / DOCX_LAYOUT / previous_path.name
                     render_word_report(archive.load(snapshot_id), path, TEMPLATE, as_of=info.captured_at)
-                    archive.register_report(snapshot_id, path)
+                    archive.register_report(snapshot_id, path, kind)
             return FileResponse(path, media_type=DOCX_TYPE, filename=path.name)
         except KeyError:
             raise HTTPException(404, 'Снимок не найден.')
@@ -123,7 +127,7 @@ def register_visit_routes(app, data_dir, spreadsheet_id=''):
         try:
             result = archive.compare(first, last)
             a, b = result.earlier.id, result.later.id
-            path = archive.root / 'comparisons' / f'ТО — динамика {a}-{b}.docx'
+            path = archive.root / 'comparisons' / DOCX_LAYOUT / f'ТО — динамика {a}-{b}.docx'
             with lock:
                 if not path.exists():
                     render_comparison(archive, a, b, path, TEMPLATE)

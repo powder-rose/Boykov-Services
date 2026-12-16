@@ -7,14 +7,13 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
-from copy import deepcopy
 
 from docx import Document
 from docx.oxml.ns import qn
-from docx.oxml import OxmlElement
 
-from .model import counts, normalize_city
-from .word import _write_text, _heading, _table_rows, _set_table_data
+from .model import ACTIVE_STATUSES, COMPLETED_STATUSES, counts, normalize_city
+from .word import (_write_text, _heading, _table_rows, _set_table_data,
+                   _fill_row, _shade_row, _insert_summary_row, _fit_a4)
 from .archive import ReportArchive, identity
 
 
@@ -49,34 +48,32 @@ def render_comparison(archive: ReportArchive, first_id: int, last_id: int,
         ('Начало периода (снимок)',date_a),
         ('Конец периода (снимок)',date_b),
         ('Не объехали: начало → конец',f'{a.pending} → {b.pending} ({b.pending-a.pending:+d})'),
-        ('Объехали: начало → конец',f'{a.sent} → {b.sent} ({b.sent-a.sent:+d})'),
-        ('Зелёный → жёлтый',comp.became_sent),
-        ('Жёлтый → зелёный',comp.became_pending),
+        ('Объехали: начало → конец',f'{a.completed} → {b.completed} ({b.completed-a.completed:+d})'),
+        ('Объехали из ожидавших выезда',comp.became_completed),
+        ('Снова ожидают выезда',comp.became_pending),
         ('Добавлено / выбыло из плана',f'{comp.new_scheduled} / {comp.no_longer_scheduled}'),
         ('Перешли на паузу / вернулись',f'{comp.became_paused} / {comp.resumed}'),
     ]
     row_fills=('EAF0F7','EAF0F7','FFF0D1','DBEFE3','DBEFE3','FAE1E0','EEF2F7','EEF2F7')
-    for row,(label,value),fill in zip(_table_rows(stats)[1:],labels_values,row_fills):
-        cells=[c for c in row if c.tag==qn('w:tc')]
-        for cell in cells:
-            tcpr=cell.find(qn('w:tcPr'))
-            if tcpr is None:
-                tcpr=OxmlElement('w:tcPr');cell.insert(0,tcpr)
-            shading=tcpr.find(qn('w:shd'))
-            if shading is None:
-                shading=OxmlElement('w:shd');tcpr.append(shading)
-            shading.set(qn('w:fill'),fill)
-        _write_text(cells[0],label);_write_text(cells[1],value)
+    stats_rows = _table_rows(stats)
+    for row,(label,value),fill in zip(stats_rows[1:],labels_values,row_fills,strict=True):
+        _fill_row(row, (label, value))
+        _shade_row(row, fill)
+    _insert_summary_row(stats_rows[4], 'Из них без отчёта: начало → конец',
+                        f'{a.without_report} → {b.without_report}', 'DCEBFC')
+    _insert_summary_row(stats_rows[5], 'Отчётов по ранее выполненным выездам',
+                        comp.reports_finished, 'FFF2C6')
     lead = next((p for p in list(body)[list(body).index(headings[1])+1:list(body).index(headings[2])]
                  if p.tag==qn('w:p')),None)
     if lead is not None:
         _write_text(lead,'Изменения определены между двумя сохранёнными снимками. '
+                    'В столбце «Объехали» показаны объекты, по которым выезд ожидался в начале периода. '
                     'План мог измениться из-за добавления и исключения объектов.')
 
     def grouped(sites, key):
         result=defaultdict(list)
         for s in sites:
-            if s.status in ('pending','sent','unknown'):
+            if s.status in ACTIVE_STATUSES:
                 result[key(s)].append(s)
         return result
 
@@ -88,15 +85,14 @@ def render_comparison(archive: ReportArchive, first_id: int, last_id: int,
         later=grouped(last.sites,fn)
         header=_table_rows(table)[0]
         labels=('Город / регион' if table is cities else 'Электрик',
-                'Не объехали: было','Не объехали: стало','Зелёный → жёлтый',
-                'Изменение','Электрики' if table is cities else 'Города / регионы')
-        cells=[c for c in header if c.tag==qn('w:tc')]
-        for cell,txt in zip(cells,labels):_write_text(cell,txt)
+                'Не объехали: было','Не объехали: стало','Объехали',
+                'Разница','Электрики' if table is cities else 'Города / регионы')
+        _fill_row(header, labels)
         records=[]
         for group in set(earlier)|set(later):
             start=counts(earlier.get(group,()))
             end=counts(later.get(group,()))
-            progressed=sum((k in aa and aa[k].status=='pending' and bb[k].status=='sent'
+            progressed=sum((k in aa and aa[k].status=='pending' and bb[k].status in COMPLETED_STATUSES
                             and fn(bb[k])==group) for k in bb)
             all_sites=later.get(group,()) or earlier.get(group,())
             related=(', '.join(sorted({(s.electrician or 'Не указано') if table is cities
@@ -105,7 +101,9 @@ def render_comparison(archive: ReportArchive, first_id: int, last_id: int,
                             f'{end.pending-start.pending:+d}',related))
         records.sort(key=lambda r:(-int(r[2]),r[0].casefold()))
         _set_table_data(table,records,footer=['ИТОГО',a.pending,b.pending,
-                                               comp.became_sent,f'{b.pending-a.pending:+d}',''])
+                                               comp.became_completed,f'{b.pending-a.pending:+d}',''])
+    detail_widths = (21, 11, 11, 11, 9, 37)
+    _fit_a4(doc, ((79, 21), detail_widths, detail_widths))
     output=Path(output)
     output.parent.mkdir(parents=True,exist_ok=True)
     from tempfile import NamedTemporaryFile

@@ -23,6 +23,8 @@ type Totals = {
   active: number;
   pending: number;
   sent: number;
+  completed: number;
+  without_report: number;
   paused: number;
   closed: number;
   unknown: number;
@@ -35,7 +37,7 @@ type Snapshot = {
   month: string;
   year: number;
   pending: number;
-  sent: number;
+  completed: number;
   source_kind: string;
 };
 type Report = {
@@ -61,7 +63,7 @@ const currentPeriod = () => {
 const num = (v: number) =>
   v.toLocaleString("ru-RU", { maximumFractionDigits: 1 });
 const snapshotTitle = (s: Snapshot) =>
-  `${dateTime(s.captured_at, true)} · ${s.sent} выполнено / ${s.pending} осталось${s.source_kind === "manual-xlsx" ? " · XLSX" : ""}`;
+  `${dateTime(s.captured_at, true)} · ${s.completed} выполнено / ${s.pending} осталось${s.source_kind === "manual-xlsx" ? " · XLSX" : ""}`;
 
 function GroupTable({ groups, city }: { groups: Group[]; city: boolean }) {
   return (
@@ -73,6 +75,7 @@ function GroupTable({ groups, city }: { groups: Group[]; city: boolean }) {
             <th>Не объехали</th>
             <th>План</th>
             <th>Объехали</th>
+            <th>Из них без отчёта</th>
             <th>Неизвестно</th>
             <th>Выполнение</th>
             <th>{city ? "Электрики" : "Города / регионы"}</th>
@@ -84,7 +87,8 @@ function GroupTable({ groups, city }: { groups: Group[]; city: boolean }) {
               <th scope="row">{g.name}</th>
               <td>{num(g.pending)}</td>
               <td>{num(g.active)}</td>
-              <td>{num(g.sent)}</td>
+              <td>{num(g.completed)}</td>
+              <td>{num(g.without_report)}</td>
               <td>{num(g.unknown)}</td>
               <td>{num(g.completion)}%</td>
               <td>{g.related.join(", ")}</td>
@@ -198,7 +202,9 @@ export default function VisitControl() {
   const metrics: [string, keyof Totals][] = [
     ["План с паузами", "planned"],
     ["Действующие", "active"],
-    ["Объехали", "sent"],
+    ["Объехали", "completed"],
+    ["Отчёт отправлен", "sent"],
+    ["Объехали без отчёта", "without_report"],
     ["Не объехали", "pending"],
     ["На паузе", "paused"],
     ["Не работают", "closed"],
