@@ -1,9 +1,9 @@
 """Fill the customer's DOCX template, preserving the original Word formatting.
 
-The source document contains ONLY sections 1, 2 and 3.  The first table
+The source document contains sections 1, 2 and 3. The first table
 is copied directly from the user's September sample; the other two tables,
 headers and footer come from the user's edited November DOCX. The generated
-copy uses fixed-width tables on portrait A4.
+copy uses fixed-width tables on portrait A4 and ends with the object lists.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from docx import Document
 from docx.enum.section import WD_ORIENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Mm, Twips
+from docx.shared import Mm, Pt, Twips
 from docx.text.paragraph import Paragraph
 
 from .model import MonthlyReport, counts, normalize_city
@@ -138,7 +138,7 @@ def _pct(value):
 
 
 def render_word_report(report: MonthlyReport, path: str | Path, template: str | Path, *, as_of: str | datetime | None = None):
-    """Populate a copy of the 3-section template and save atomically."""
+    """Populate the template and add the object lists before saving."""
     output, source = Path(path), Path(template)
     if not source.is_file():
         raise FileNotFoundError(f'Word-шаблон не найден: {source}')
@@ -160,6 +160,11 @@ def render_word_report(report: MonthlyReport, path: str | Path, template: str | 
     month = report.month.lower()
     month_adj = MONTH_ADJECTIVES[MONTHS.index(report.month)]
     total = report.totals
+    categories = (
+        ('paused', f'На паузе в {month_adj} плане'),
+        ('closed', f'Не работают в {month_adj} плане'),
+        ('unknown', 'Неопределённый статус действующих объектов'),
+    )
 
     top_paras = [el for el in body
                  if el.tag == qn('w:p') and list(body).index(el) < list(body).index(sections[1])]
@@ -173,8 +178,8 @@ def render_word_report(report: MonthlyReport, path: str | Path, template: str | 
     _write_text(top_paras[1], title)
     _write_text(top_paras[2],
                 f'Основание: исходный реестр объектов «{Path(report.source).name}». '
-                f'Учтены все строки независимо от фильтров и скрытия. '
-                f'Данные приведены по отметкам за {month}. Синие и жёлтые отметки входят в число выполненных выездов. '
+                f'Данные приведены по отметкам за {month}, включая скрытые и отфильтрованные строки плана. '
+                f'Синие и жёлтые отметки входят в число выполненных выездов. '
                 f'Синим отмечены выезды, по которым ждут отчёт. Фактическая дата выезда не указана.')
     _write_text(sections[1], f'1. Общая статистика за {month}')
     for section in doc.sections:
@@ -192,11 +197,8 @@ def render_word_report(report: MonthlyReport, path: str | Path, template: str | 
     for row, value in zip(rows[1:], values):
         cells = [c for c in row if c.tag == qn('w:tc')]
         _write_text(cells[1], value)
-    # Both labels are month-sensitive; do not leave "сентябрьском" in other reports.
-    _write_text([c for c in rows[4] if c.tag == qn('w:tc')][0],
-                f'На паузе в {month_adj} плане')
-    _write_text([c for c in rows[5] if c.tag == qn('w:tc')][0],
-                f'Не работают в {month_adj} плане')
+    for row, (_, caption) in zip(rows[4:7], categories, strict=True):
+        _write_text(row.tc_lst[0], caption)
     reported_row = _insert_summary_row(rows[3], 'Из них с отправленным отчётом', total.sent, 'FFF2C6')
     _insert_summary_row(reported_row, 'Из них без отчёта', total.without_report, 'DCEBFC')
 
@@ -222,6 +224,21 @@ def render_word_report(report: MonthlyReport, path: str | Path, template: str | 
 
     detail_widths = (21, 8, 7, 12, 11, 8, 33)
     _fit_a4(doc, ((79, 21), detail_widths, detail_widths))
+
+    doc.add_heading('4. Расшифровка по объектам', level=1)
+    for status, caption in categories:
+        sites = [site for site in report.sites if site.status == status]
+        doc.add_heading(f'{caption} ({len(sites)})', level=2)
+        if not sites:
+            doc.add_paragraph('Нет объектов.')
+        for site in sites:
+            entry = doc.add_paragraph(style='List Bullet')
+            entry.paragraph_format.keep_together = True
+            entry.paragraph_format.space_after = Pt(3)
+            entry.add_run(site.code).bold = True
+            for value in (site.title, site.address):
+                if value:
+                    entry.add_run(' · ' + ' '.join(value.split()))
 
     output.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(suffix='.docx', prefix='tonav_word_', dir=str(output.parent))

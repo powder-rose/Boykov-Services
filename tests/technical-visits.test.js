@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { runInNewContext } from "node:vm";
 import { createTechnicalStore } from "../server/modules/technical/store.js";
 import { VISIT_SHEET_ID } from "../server/modules/technical/visit-import.js";
 import {
@@ -31,6 +32,26 @@ const allSources = Object.fromEntries(
     k === main ? mainRows : [["Заголовок"], ["строка"]],
   ]),
 );
+
+test("visit import includes the servicing status from the registry", async () => {
+  const script = await readFile(new URL("../apps-script/BoykovVisitPush.gs", import.meta.url), "utf8");
+  const rows = [
+    ["КОД", "Город", "Электрики", "КОММЕНТАРИЙ", "декабрь", "Статус обслуживания"],
+    ["D1", "Москва", "Электрик", "", "1", "Архив"],
+  ];
+  const sheet = {
+    getLastRow: () => rows.length,
+    getLastColumn: () => rows[0].length,
+    getRange: () => ({
+      getDisplayValues: () => rows,
+      getBackgrounds: () => rows.map((row) => row.map(() => "#ffff00")),
+    }),
+  };
+  const result = runInNewContext(`${script}\nboykovVisitsRead_(sheet)`, { sheet });
+  assert.equal(result.rows[0][5], "Статус обслуживания");
+  assert.equal(result.rows[1][5], "Архив");
+  assert.equal(result.fills[1][4], "#ffff00");
+});
 
 function importLegacySource(receiver) {
   const runId = randomUUID();
