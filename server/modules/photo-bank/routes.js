@@ -1,5 +1,6 @@
 import { startScreening } from "./screen.js";
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { visionMessage } from "./vision.js";
 import { checkPairs, validTask, modelId } from "./gateway.js";
 import express from "express";
 import { reportInbox } from "./inbox.js";
@@ -87,13 +88,52 @@ export function registerPhotoBank(
         });
       },
     );
+    // Keep only short-lived results in memory. Polls never submit a photo.
+    const jobs = new Map();
+    const owner = (req) => JSON.stringify([req.actor.role, req.actor.id]);
+    app.get(base + "/:id/describe/:ticket", (req, res) => {
+      const job = jobs.get(req.params.ticket);
+      if (!job || job.id !== req.params.id || job.owner !== owner(req))
+        return res
+          .status(404)
+          .json({ error: "Запрос ALT истёк. Запустите анализ ещё раз." });
+      if (!job.result)
+        return res.status(202).json({ ticket: req.params.ticket });
+      return res.status(job.status).json(job.result);
+    });
     app.post(base + "/:id/describe", async (req, res) => {
       if (!req.params.id || req.body?.confirmPhoto !== req.params.id)
         return res
           .status(400)
           .json({ error: "Подтвердите отправку одного снимка." });
-      const result = await suggest.describe(store.get(req.params.id, false));
-      res.json(result);
+      const id = req.params.id;
+      const bytes = store.get(id, false);
+      if (req.body.defer !== true)
+        return res.json(await suggest.describe(bytes, { manual: true }));
+      for (const [ticket, job] of jobs) {
+        if (!job.result && job.id === id && job.owner === owner(req))
+          return res.status(202).json({ ticket });
+      }
+      if (jobs.size >= 64)
+        return res
+          .status(429)
+          .json({ error: "Слишком много запросов ALT. Повторите позже." });
+      const ticket = randomUUID();
+      const job = { owner: owner(req), id, status: 200, result: null };
+      jobs.set(ticket, job);
+      setTimeout(() => jobs.delete(ticket), 300000).unref();
+      res.status(202).json({ ticket });
+      try {
+        job.result = await suggest.describe(bytes, { manual: true });
+      } catch (error) {
+        job.status = error.status === 429 ? 429 : 503;
+        job.result = {
+          error:
+            job.status === 429
+              ? "Уже выполняется ручной запрос ALT. Повторите через несколько секунд."
+              : visionMessage(error.code),
+        };
+      }
     });
     registerSelect(app, base, store, suggest);
   }

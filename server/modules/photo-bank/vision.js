@@ -32,8 +32,30 @@ const prompt = [
 ].join(" ");
 const failure = (status, message) =>
   Object.assign(new Error(message), { status });
-const badReply = () =>
-  failure(503, "Не удалось получить описание от модели. Введите ALT вручную.");
+export function visionMessage(code) {
+  switch (code) {
+    case "TIMEOUT":
+      return "Превышено время ожидания ответа ИИ.";
+    case "HTTP_401":
+      return "Шлюз не принял ключ ИИ.";
+    case "HTTP_403":
+      return "Шлюз запретил доступ к модели.";
+    case "HTTP_429":
+      return "Шлюз временно ограничил число запросов. Повторите позже.";
+    case "OUTPUT_LIMIT":
+      return "Ответ модели превысил лимит длины.";
+    case "INVALID_ALT":
+      return "Модель не вернула подходящий ALT. Проверьте фото и введите подпись вручную.";
+    case "BAD_RESPONSE":
+      return "Шлюз вернул ответ в неожиданном формате.";
+    case "NETWORK":
+      return "Не удалось связаться со шлюзом ИИ.";
+    default:
+      return /^HTTP_\d{3}$/.test(code)
+        ? "Ошибка шлюза ИИ (HTTP " + code.slice(5) + ")."
+        : "Не удалось обработать снимок.";
+  }
+}
 
 function readReply(text) {
   const result = asJson(text);
@@ -62,19 +84,33 @@ function readReply(text) {
         reason:
           "Фото с сотрудниками подходят, но модель не вернула корректный ALT. Введите описание вручную.",
       };
-    throw badReply();
+    throw new Error("INVALID_ALT");
   }
   return { review: false, alt: result.alt.trim() };
 }
 
 // One explicit request per picture.
-export function createVision({ key, model, transport = fetch } = {}) {
+export function createVision({
+  key,
+  model,
+  transport = fetch,
+  timeoutMs = 45000,
+} = {}) {
   if (!key?.trim() || !model?.trim()) return null;
-  let active = false;
-  return async function suggest(image) {
+  // Reserve one request for the editor even during a long mail import.
+  const active = new Set();
+  return async function suggest(image, { manual = false } = {}) {
     dimensions(image);
-    if (active) throw failure(429, "Дождитесь завершения предыдущего анализа.");
-    active = true;
+    const source = manual ? "editor" : "screening";
+    if (active.has(source))
+      throw failure(
+        429,
+        manual
+          ? "Уже выполняется ручной запрос ALT. Повторите через несколько секунд."
+          : "Дождитесь завершения предыдущего анализа.",
+      );
+    active.add(source);
+    let received = false;
     try {
       const response = await chat(
         key,
@@ -89,16 +125,22 @@ export function createVision({ key, model, transport = fetch } = {}) {
           },
         ],
         transport,
+        800,
+        timeoutMs,
       );
+      received = true;
       return readReply(response);
     } catch (error) {
-      if (/^(HTTP_\d{3}|OUTPUT_LIMIT)$/.test(error?.code))
-        throw Object.assign(badReply(), { code: error.code });
-      if (error?.name === "TimeoutError")
-        throw Object.assign(badReply(), { code: "TIMEOUT" });
-      throw badReply();
+      const code = received
+        ? "INVALID_ALT"
+        : error?.name === "TimeoutError"
+          ? "TIMEOUT"
+          : /^(HTTP_\d{3}|OUTPUT_LIMIT|BAD_RESPONSE)$/.test(error?.code)
+            ? error.code
+            : "NETWORK";
+      throw Object.assign(failure(503, visionMessage(code)), { code });
     } finally {
-      active = false;
+      active.delete(source);
     }
   };
 }

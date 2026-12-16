@@ -23,7 +23,7 @@ const app = await createApp({
   photoSuggestion: key
     ? {
         enabled: async () => true,
-        describe: createVision({ key, model: modelId }),
+        describe: createVision({ key, model: modelId, timeoutMs: 180000 }),
         select: (task) => selectPhotos(key, task),
       }
     : null,

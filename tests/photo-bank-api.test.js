@@ -13,6 +13,7 @@ import {
 } from "../server/modules/photo-bank/routes.js";
 import { reportInbox } from "../server/modules/photo-bank/inbox.js";
 import { photoStore } from "../server/modules/photo-bank/store.js";
+import { createVision } from "../server/modules/photo-bank/vision.js";
 
 const content = "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA";
 const pixel = Buffer.from(content, "base64");
@@ -249,6 +250,129 @@ test("photo HTTP routes require login, check origin, and keep unapproved files o
   assert.deepEqual(Buffer.from(await file.arrayBuffer()), pixel);
   assert.equal((await fetch(link, { method: "DELETE", headers })).status, 200);
   assert.equal((await fetch(approved, { headers })).status, 404);
+});
+
+test("a failed mail item remains pending behind the rest of the queue", async (t) => {
+  const { db } = await fixture(t);
+  const store = photoStore(db);
+  const first = store.add(pixel, "mail").photo.id;
+  const second = store.add(Buffer.from(pixel).fill(2, 41), "mail").photo.id;
+  assert.equal(store.nextForCheck(true), first);
+  assert.equal(store.nextForCheck(true, first), second);
+  assert.equal(store.nextForCheck(true, second), first);
+  store.classify(second, "keep", "Электрощит");
+  assert.equal(store.nextForCheck(true, first), first);
+  assert.equal(store.stats().pending, 1);
+});
+
+test("manual ALT completes while the mail screener is still waiting for the model", async (t) => {
+  const { db } = await fixture(t);
+  const app = express();
+  app.use(express.json(), (req, res, next) => {
+    req.actor = { role: "shared" };
+    next();
+  });
+  const hold = Promise.withResolvers();
+  let calls = 0;
+  const describe = createVision({
+    key: "fake-local-test",
+    model: "mock-vision",
+    transport: async () => {
+      const first = ++calls === 1;
+      if (first) await hold.promise;
+      const alt = first ? "Кабель" : "Розетка";
+      const content = JSON.stringify({ review: false, alt });
+      return Response.json({
+        choices: [{ finish_reason: "stop", message: { content } }],
+      });
+    },
+  });
+  registerPhotoBank(app, db, "", { describe });
+  app.use((err, req, res, next) => res.sendStatus(err.status || 500));
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise((ok, fail) =>
+    server.once("listening", ok).once("error", fail),
+  );
+  const store = photoStore(db);
+  const { id } = store.add(pixel).photo;
+  const background = describe(Buffer.from(pixel).fill(1, 41));
+  try {
+    const url = "http://127.0.0.1:" + server.address().port;
+    const res = await fetch(url + "/api/photo-bank/" + id + "/describe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirmPhoto: id }),
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { review: false, alt: "Розетка" });
+    assert.equal(store.list().items[0].alt, "");
+    assert.equal(store.list(true).items.length, 0);
+    assert.equal(calls, 2);
+  } finally {
+    hold.resolve();
+    assert.equal((await background).alt, "Кабель");
+  }
+});
+
+test("polling a slow ALT request never resends the image or exposes a result to another account", async (t) => {
+  const { db } = await fixture(t);
+  const app = express();
+  let actor = 1;
+  app.use(express.json(), (req, res, next) => {
+    req.actor = { role: "admin", id: actor };
+    next();
+  });
+  let calls = 0;
+  const hold = Promise.withResolvers();
+  registerPhotoBank(app, db, "", {
+    describe: async (_, options) => {
+      assert.equal(options.manual, true);
+      if (++calls === 1) return hold.promise;
+      throw Object.assign(new Error("private response"), { code: "TIMEOUT" });
+    },
+  });
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise((ok, fail) =>
+    server.once("listening", ok).once("error", fail),
+  );
+  const store = photoStore(db);
+  const { id } = store.add(pixel).photo;
+  const url =
+    "http://127.0.0.1:" +
+    server.address().port +
+    "/api/photo-bank/" +
+    id +
+    "/describe";
+  async function start() {
+    const r = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirmPhoto: id, defer: true }),
+      signal: AbortSignal.timeout(3000),
+    });
+    assert.equal(r.status, 202);
+    return url + "/" + (await r.json()).ticket;
+  }
+  const poll = await start();
+  assert.equal(await start(), poll);
+  assert.equal((await fetch(poll)).status, 202);
+  actor = 2;
+  assert.equal((await fetch(poll)).status, 404);
+  actor = 1;
+  assert.equal((await fetch(poll.replace(id, "other"))).status, 404);
+  const result = { review: false, alt: "Щит в сборе" };
+  hold.resolve(result);
+  assert.deepEqual(await (await fetch(poll)).json(), result);
+  assert.equal(calls, 1);
+  const failed = await fetch(await start());
+  assert.equal(failed.status, 503);
+  const { error } = await failed.json();
+  assert.match(error, /время ожидания/);
+  assert.doesNotMatch(error, /private/);
+  assert.equal(store.list().items[0].alt, "");
 });
 
 test("AI endpoints require explicit confirmation and matching approved ALT for ranking", async (t) => {

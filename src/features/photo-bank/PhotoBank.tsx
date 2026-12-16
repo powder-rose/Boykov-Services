@@ -28,6 +28,27 @@ type Catalog = {
   model: string | null;
 };
 const path = "/photo-bank";
+type Suggestion = { review: boolean; alt: string; reason?: string };
+type Description = Suggestion | { ticket: string };
+
+async function requestAlt(id: string, signal: AbortSignal) {
+  const url = path + "/" + id + "/describe";
+  let reply = await api<Description>(url, {
+    method: "POST",
+    body: JSON.stringify({ confirmPhoto: id, defer: true }),
+    signal,
+  });
+  while ("ticket" in reply) {
+    await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    signal.throwIfAborted();
+    reply = await api<Description>(
+      url + "/" + encodeURIComponent(reply.ticket),
+      { signal },
+    );
+  }
+  return reply;
+}
+
 const reasons: Record<string, string> = {
   document: "Возможно, документ",
   private: "Возможны личные данные",
@@ -48,6 +69,8 @@ export default function PhotoBank() {
     });
   }
   const [busy, setBusy] = useState(false);
+  const [describing, setDescribing] = useState<string>();
+  const altRequest = useRef<AbortController | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
   const input = useRef<HTMLInputElement>(null);
@@ -79,7 +102,13 @@ export default function PhotoBank() {
       window.clearInterval(timer);
     };
   }, [busy]);
-  useEffect(() => () => job.current?.abort(), []);
+  useEffect(
+    () => () => {
+      job.current?.abort();
+      altRequest.current?.abort();
+    },
+    [],
+  );
   async function sync() {
     setBusy(true);
     try {
@@ -155,23 +184,24 @@ export default function PhotoBank() {
   async function describe(p: Photo) {
     if (
       busy ||
+      altRequest.current ||
       !bank?.vision ||
       !window.confirm(
         "Отправить один WebP на ai.d1n0tf.ru для описания? Фото с сотрудниками подходят. Проверьте, что в кадре нет документов, адресов и закрытых сведений. ALT можно проверить перед сохранением.",
       )
     )
       return;
-    setBusy(true);
+    const controller = new AbortController();
+    altRequest.current = controller;
+    setDescribing(p.id);
     try {
-      setMessage("Запрашиваю описание у " + bank.model + "…");
-      const result = await api<{
-        review: boolean;
-        alt: string;
-        reason?: string;
-      }>(path + "/" + p.id + "/describe", {
-        method: "POST",
-        body: JSON.stringify({ confirmPhoto: p.id }),
-      });
+      setMessage(
+        "Запрашиваю описание у " +
+          bank.model +
+          ". Это может занять до трёх минут.",
+      );
+      const result = await requestAlt(p.id, controller.signal);
+      if (controller.signal.aborted) return;
       if (result.review) {
         setNotices((old) => ({
           ...old,
@@ -206,9 +236,10 @@ export default function PhotoBank() {
       setAlt(p.id, result.alt);
       setMessage("Проверьте предложенный ALT. Фотография ещё не одобрена.");
     } catch (e) {
-      setMessage(errorText(e));
+      if (!controller.signal.aborted) setMessage(errorText(e));
     } finally {
-      setBusy(false);
+      altRequest.current = null;
+      setDescribing(undefined);
     }
   }
   async function review(p: Photo, remove = false) {
@@ -458,7 +489,7 @@ export default function PhotoBank() {
             {!p.approved && (!p.protected || hidden(p)) && (
               <button
                 className="button secondary"
-                disabled={busy}
+                disabled={busy || describing === p.id}
                 onClick={() => void protect(p)}
               >
                 {hidden(p) ? "Вернуть и защитить" : "Защитить от очистки"}
@@ -467,7 +498,9 @@ export default function PhotoBank() {
             <input
               aria-label="Описание ALT"
               placeholder="Что изображено на снимке?"
-              disabled={busy || !!p.approved || hidden(p)}
+              disabled={
+                busy || describing === p.id || !!p.approved || hidden(p)
+              }
               maxLength={300}
               value={p.alt}
               onChange={(e) => setAlt(p.id, e.target.value)}
@@ -475,10 +508,12 @@ export default function PhotoBank() {
             {bank?.vision && !hidden(p) && (
               <button
                 className="button secondary"
-                disabled={busy}
+                disabled={busy || !!describing}
                 onClick={() => void describe(p)}
               >
-                Предложить ALT через ИИ
+                {describing === p.id
+                  ? "ИИ готовит ALT…"
+                  : "Предложить ALT через ИИ"}
               </button>
             )}
             {notices[p.id] && (
@@ -493,7 +528,9 @@ export default function PhotoBank() {
             <div className="pl-buttons">
               <button
                 className="button primary"
-                disabled={busy || !p.alt.trim() || hidden(p)}
+                disabled={
+                  busy || describing === p.id || !p.alt.trim() || hidden(p)
+                }
                 onClick={() => void review(p)}
               >
                 {p.approved ? "Вернуть на проверку" : "Одобрить"}
@@ -507,7 +544,7 @@ export default function PhotoBank() {
               </a>
               <button
                 className="icon-button"
-                disabled={busy}
+                disabled={busy || describing === p.id}
                 aria-label="Удалить"
                 title="Удалить"
                 onClick={() => void review(p, true)}

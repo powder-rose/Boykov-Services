@@ -51,6 +51,37 @@ test("one photo per independent request with no mail, user ID or chat history", 
   assert.equal(calls, 2);
 });
 
+test("manual and automatic analysis have independent limits and recover after errors", async () => {
+  const screening = Promise.withResolvers();
+  const editor = Promise.withResolvers();
+  const reply = { review: false, alt: "Осмотр щита" };
+  let calls = 0;
+  const suggest = createVision({
+    key,
+    model,
+    transport: async () => {
+      calls++;
+      if (calls === 1) return editor.promise;
+      if (calls === 2) return screening.promise;
+      return respond(reply);
+    },
+  });
+  const manual = () => suggest(pixel, { manual: true });
+  const first = manual();
+  const second = suggest(pixel);
+  await assert.rejects(manual(), { status: 429 });
+  await assert.rejects(suggest(pixel), { status: 429 });
+  assert.equal(calls, 2);
+  editor.resolve(new Response("", { status: 503 }));
+  await assert.rejects(first, { code: "HTTP_503" });
+  assert.deepEqual(await manual(), reply);
+  await assert.rejects(suggest(pixel), { status: 429 });
+  screening.resolve(respond(reply));
+  assert.deepEqual(await second, reply);
+  assert.deepEqual(await suggest(pixel), reply);
+  assert.equal(calls, 4);
+});
+
 test("people at work are allowed and a face alone does not suppress valid ALT", async () => {
   const alt = "Специалист осматривает распределительный щит";
   for (const reply of [

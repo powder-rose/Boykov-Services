@@ -11,7 +11,9 @@ export async function chat(
   content,
   transport = fetch,
   limit = 800,
+  timeoutMs = 45000,
 ) {
+  const signal = AbortSignal.timeout(timeoutMs);
   const request = {
     model,
     messages: [{ role: "user", content }],
@@ -22,7 +24,7 @@ export async function chat(
     const response = await transport(endpoint, {
       method: "POST",
       redirect: "error",
-      signal: AbortSignal.timeout(45000),
+      signal,
       headers: {
         Authorization: "Bearer " + key,
         "Content-Type": "application/json",
