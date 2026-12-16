@@ -16,6 +16,7 @@ import {
   History as HistoryIcon,
   CalendarCheck,
   ClipboardList,
+  Images,
   Inbox,
   LayoutDashboard,
   LogOut,
@@ -45,6 +46,7 @@ import Cabinet from "./pages/Cabinet";
 import Statistics from "./pages/Statistics";
 import DocsCustomers from "./pages/DocsCustomers";
 import type { Dashboard, Job, Page, System, Session } from "./types";
+const PhotoBank = lazy(() => import("./features/photo-bank/PhotoBank"));
 const Dzen = lazy(() => import("./pages/Dzen"));
 const VisitControl = lazy(() => import("./features/visit-control/VisitControl"));
 const navigation = [
@@ -56,6 +58,7 @@ const navigation = [
     icon: FileText,
     group: "СЕРВИСЫ КОМПАНИИ",
   },
+  { id: "photo-bank", label: "Фотобанк", icon: Images },
   { id: "technical", label: "Техотдел", icon: ClipboardList },
   { id: "technical-visits", label: "Контроль объездов", icon: CalendarCheck },
   { id: "leads", label: "Заявки", icon: Inbox },
@@ -151,13 +154,15 @@ export default function App() {
   useEffect(() => {
     if (
       session?.authenticated &&
-      session.account?.role !== "admin" &&
-      page === "accounts"
+      ((session.account?.role !== "admin" && page === "accounts") ||
+        (session.account?.role === "sales" && page === "photo-bank"))
     ) {
       location.hash = "leads";
       setPage("leads");
     }
   }, [session, page]);
+  const canUsePhotos =
+    session?.account?.role === "admin" || session?.account?.role === "shared";
   function navigate(next: Page) {
     location.hash = next;
     setPage(next);
@@ -275,7 +280,8 @@ export default function App() {
           {navigation
             .filter(
               (item) =>
-                item.id !== "accounts" || session.account?.role === "admin",
+                (item.id !== "photo-bank" || canUsePhotos) &&
+                (item.id !== "accounts" || session.account?.role === "admin"),
             )
             .map((item) => (
               <div key={item.id}>
@@ -397,12 +403,20 @@ export default function App() {
           </div>
           <div hidden={page !== "overview"} className="page">
             <Overview
+              canUsePhotos={canUsePhotos}
               dashboard={dashboard}
               system={system}
               navigate={navigate}
               onOpen={openJob}
             />
           </div>
+          {canUsePhotos && page === "photo-bank" && (
+            <div className="page">
+              <Suspense fallback={<p>Загружаем фотобанк…</p>}>
+                <PhotoBank />
+              </Suspense>
+            </div>
+          )}
           <div hidden={page !== "contracts"} className="page">
             <Contracts
               system={system}

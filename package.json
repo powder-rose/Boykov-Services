@@ -25,7 +25,8 @@
     "lucide-react": "^0.468.0",
     "multer": "^2.0.2",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "sharp": "^0.34.5"
   },
   "devDependencies": {
     "@types/react": "^19.2.0",

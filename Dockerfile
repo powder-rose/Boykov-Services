@@ -18,7 +18,7 @@ COPY shared ./shared
 COPY --from=frontend /app/dist ./dist
 RUN chgrp -R node /app/package.json /app/package-lock.json /app/server /app/shared /app/dist \
     && chmod -R g=rX,o-w /app/package.json /app/package-lock.json /app/server /app/shared /app/dist \
-    && mkdir -p /app/data && chown node:node /app/data
+    && mkdir -p /app/data /queue && chown node:node /app/data /queue
 USER node
 RUN node --input-type=module -e "await import('./server/app.js'); console.log('API_RUNTIME_PERMISSIONS=OK')"
 EXPOSE 8787

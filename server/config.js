@@ -15,6 +15,9 @@ export function serviceEnv(filename) {
     throw error;
   }
 }
+const photoBank = serviceEnv(".env.photo-bank");
+for (const key of ["PHOTO_BANK_TOKEN", "PHOTO_GATEWAY_KEY", "PHOTO_AUTO_SCREEN"])
+  process.env[key] ||= photoBank[key] || "";
 const wordstat = serviceEnv(".env.wordstat");
 // Each service has its own Yandex account; never overwrite document credentials.
 process.env.WORDSTAT_API_KEY ||= wordstat.YANDEX_API_KEY || "";

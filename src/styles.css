@@ -790,6 +790,10 @@ code {
 .service-lime {
   background: #e6edc3;
 }
+.service-photos {
+  grid-column: 1 / -1;
+  background: #dce8f4;
+}
 .service-top {
   display: flex;
   align-items: center;

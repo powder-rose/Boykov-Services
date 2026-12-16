@@ -8,17 +8,20 @@ import {
   MoveUpRight,
   Inbox,
   MessageCircle,
+  Images,
 } from "lucide-react";
 import { Empty, EventList, PageHead } from "../components/Common";
 import { number } from "../api";
 import type { Dashboard, System, Page, Job } from "../types";
 import templates from "../../shared/templates.json";
 export default function Overview({
+  canUsePhotos,
   dashboard,
   system,
   navigate,
   onOpen,
 }: {
+  canUsePhotos: boolean;
   dashboard: Dashboard;
   system: System | null;
   navigate: (page: Page) => void;
@@ -63,7 +66,7 @@ export default function Overview({
       </section>
       <div className="section-heading">
         <h2>
-          Сервисы компании <span>04</span>
+          Сервисы компании <span>{canUsePhotos ? "05" : "04"}</span>
         </h2>
         <span className="muted small">Одно пространство. Разные задачи.</span>
       </div>
@@ -166,6 +169,31 @@ export default function Overview({
             <ArrowRight size={20} />
           </div>
         </button>
+        {canUsePhotos && (
+          <button
+            className="service-card service-photos"
+            onClick={() => navigate("photo-bank")}
+          >
+            <div className="service-top">
+              <span className="service-icon">
+                <Images size={25} strokeWidth={1.6} />
+              </span>
+              <span className="card-tag">РЕДАКЦИЯ / NWD</span>
+              <ArrowUpRight className="service-arrow" size={24} />
+            </div>
+            <h3>ИИ-фотобанк</h3>
+            <p>
+              Проверьте фотографии с объектов, добавьте описания и выберите
+              снимки для статей.
+            </p>
+            <div className="service-bottom">
+              <span className="availability">
+                WebP · ALT · Подбор по тексту
+              </span>
+              <ArrowRight size={20} />
+            </div>
+          </button>
+        )}
       </section>
       <div className="metrics">
         <div>
