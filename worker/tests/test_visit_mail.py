@@ -32,9 +32,12 @@ class VisitMailTests(unittest.TestCase):
         self.enterContext(redirect_stderr(io.StringIO()))
 
     def store_registry(self, captured, color):
-        rows = [['КОД', 'Город', 'Электрики', 'КОММЕНТАРИЙ', 'Объект', 'Адрес', 'Декабрь'],
-                ['D1', 'Москва', 'Электрик', '', 'Объект', 'Адрес', '1']]
-        fills = [['#ffffff'] * 7, ['#ffffff'] * 6 + [color]]
+        rows = [['КОД', 'Город', 'Электрики', 'КОММЕНТАРИЙ', 'Объект', 'Адрес', 'Декабрь', 'Статус обслуживания'],
+                ['D1', 'Москва', 'Электрик', '', 'Объект', 'Адрес', '1', 'В работе'],
+                ['D2', 'Москва', 'Электрик', '', 'Архивный объект', 'Адрес', '1', 'Архив'],
+                ['D3', 'Москва', 'Электрик', 'На паузе', 'Объект на паузе', 'Адрес', '1', 'Пауза']]
+        fills = [['#ffffff'] * 8, ['#ffffff'] * 6 + [color, '#ffffff'],
+                 ['#ffffff'] * 6 + ['#ffff00', '#ffffff'], ['#ffffff'] * 8]
         with closing(sqlite3.connect(self.registry)) as db, db:
             db.execute('DELETE FROM technical_visit_registry')
             db.execute('INSERT INTO technical_visit_registry VALUES (?, ?, ?, ?, ?)',
@@ -67,7 +70,9 @@ class VisitMailTests(unittest.TestCase):
             document = Document(io.BytesIO(attachments[0].get_payload(decode=True)))
             self.assertAlmostEqual(document.sections[0].page_width.mm, 210, places=1)
             self.assertAlmostEqual(document.sections[0].page_height.mm, 297, places=1)
+            self.assertEqual(document.tables[0].cell(1, 1).text, '2')
             self.assertEqual(document.tables[0].cell(5, 1).text, '1')
+            self.assertIn('D3 · Объект на паузе · Адрес', [p.text for p in document.paragraphs])
 
     def test_waits_until_nine_and_for_todays_registry(self):
         self.store_registry('2026-12-15T20:55:00Z', '#ffff00')

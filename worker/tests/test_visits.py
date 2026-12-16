@@ -24,12 +24,16 @@ def grid():
             ['D1','Москва','Электрик 1','','Объект 1','Адрес 1','1'],
             ['D1','Москва','Электрик 1','','Другой объект','Другой адрес','1']]
     colors = ['#ffffff','#92d050','#ffff00','#92d050','#92d050','#ffffff','#92d050','#92d050','#92d050']
-    fills = [['#ffffff']*6+[c] for c in colors]
+    header.insert(-1, 'Статус обслуживания')
+    for row in rows[1:]:
+        row.insert(-1, 'В работе')
+    fills = [['#ffffff']*7+[c] for c in colors]
     return rows, fills
 
 
-def fixture_xlsx():
-    rows, fills = grid()
+def fixture_xlsx(rows=None, fills=None):
+    if rows is None:
+        rows, fills = grid()
     colors = {'#ffffff':0, '#92d050':1, '#ffff00':2}
     out = io.BytesIO()
     ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -158,6 +162,71 @@ class VisitTests(unittest.TestCase):
             new_report = client.get(f'/visits/compare?first={visited}&last={reported}').json()
             self.assertEqual((new_visit['became_completed'], new_visit['reports_finished']), (1, 0))
             self.assertEqual((new_report['became_completed'], new_report['reports_finished']), (0, 1))
+
+    def test_archive_filter_and_object_lists_from_google(self):
+        rows, fills = grid()
+        rows[0][-1] = 'Декабрь'
+        archived = [
+            ['D1', 'Другой город', 'Другой электрик', 'На паузе', 'Объект 1', 'Адрес 1', ' Архив ', '1'],
+            ['D7', 'Москва', 'Электрик 1', '', 'Архивный объект', 'Архивный адрес', 'АРХИВ', '1'],
+        ]
+        rows.extend(archived)
+        fills.extend([['#ffffff'] * 7 + ['#ffff00'] for _ in archived])
+        with tempfile.TemporaryDirectory() as directory:
+            app = FastAPI()
+            register_visit_routes(app, Path(directory))
+            client = TestClient(app)
+            payload = dict(month=12, year=2026, rows=rows, fills=fills, capturedAt='2026-12-16T06:00:00Z')
+            old_copy = {**payload, 'rows': [r[:6] + r[7:] for r in rows],
+                        'fills': [r[:6] + r[7:] for r in fills]}
+            rejected = client.post('/visits/capture', json=old_copy)
+            self.assertEqual(rejected.status_code, 422)
+            self.assertIn('Статус обслуживания', rejected.json()['detail'])
+
+            captured = client.post('/visits/capture', json=payload)
+            self.assertEqual(captured.status_code, 200, captured.text)
+            report = captured.json()
+            totals = report['totals']
+            self.assertEqual(
+                (totals['planned'], totals['sent'], totals['paused'], totals['closed'], totals['unknown']),
+                (6, 1, 1, 1, 1),
+            )
+            self.assertEqual(len(report['duplicates']), 2)
+            self.assertEqual(sum(city['planned'] for city in report['cities']), 4)
+            sid = report['snapshot']['id']
+            content = client.get(f'/visits/snapshots/{sid}/docx')
+            self.assertEqual(content.status_code, 200)
+            document = Document(io.BytesIO(content.content))
+            self.assert_a4_tables(document)
+            paragraphs = [p.text for p in document.paragraphs]
+            appendix = paragraphs[paragraphs.index('4. Расшифровка по объектам') + 1:]
+            self.assertEqual(appendix, [
+                'На паузе в декабрьском плане (1)', 'D3 · Объект 3 · Адрес 3',
+                'Не работают в декабрьском плане (1)', 'D4 · Объект 4 · Адрес 4',
+                'Неопределённый статус действующих объектов (1)', 'D5 · Объект 5 · Адрес 5',
+            ])
+
+    def test_archive_filter_on_xlsx_and_older_files(self):
+        rows, fills = grid()
+        del rows[-1]
+        del fills[-1]
+        rows[2][-2] = 'Архив'
+        with tempfile.TemporaryDirectory() as directory:
+            app = FastAPI()
+            register_visit_routes(app, Path(directory))
+            client = TestClient(app)
+            payload = {'month': '11', 'year': '2026'}
+            uploaded = client.post('/visits/upload', data=payload,
+                                   files={'file': ('registry.xlsx', fixture_xlsx(rows, fills))})
+            self.assertEqual(uploaded.status_code, 200, uploaded.text)
+            self.assertEqual(uploaded.json()['totals']['planned'], 4)
+            self.assertEqual(uploaded.json()['totals']['sent'], 0)
+            legacy = client.post('/visits/upload', data=payload, files={'file': ('legacy.xlsx', fixture_xlsx(
+                [r[:6] + r[7:] for r in rows], [r[:6] + r[7:] for r in fills]
+            ))})
+            self.assertEqual(legacy.status_code, 200, legacy.text)
+            self.assertEqual(legacy.json()['totals']['planned'], 5)
+            self.assertTrue(any('Статус обслуживания' in warning for warning in legacy.json()['warnings']))
 
 
 if __name__ == '__main__':

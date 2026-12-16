@@ -6,7 +6,7 @@ const BOYKOV_VISITS_MONTHS = [
   ['сентябрь','сент'], ['октябрь','окт'], ['ноябрь','ноя'], ['декабрь','дек']
 ];
 const BOYKOV_VISITS_FIELDS = [
-  'код','кодобъекта','город','электрики','объект','наименованиеобъекта','адрес',
+  'код','кодобъекта','город','электрики','объект','наименованиеобъекта','адрес','статусобслуживания',
   'комментарийтехотдел','комментарии','комментарий','комментарииирины'
 ];
 
@@ -61,6 +61,8 @@ function boykovVisitsRead_(sheet) {
   if (!header || !header.includes('город') || !header.includes('электрики') ||
       !header.some(key=>['комментарий','комментарии','комментарийтехотдел','комментарииирины'].includes(key)))
     throw new Error('В указанном листе нет заголовков реестра ТО.');
+  if (!header.includes('статусобслуживания'))
+    throw new Error('В указанном листе отсутствует столбец «Статус обслуживания».');
   const months=new Set(BOYKOV_VISITS_MONTHS.flat());
   if (!BOYKOV_VISITS_MONTHS.some(aliases=>aliases.some(key=>header.includes(key))))
     throw new Error('В указанном листе не найдены колонки месяцев.');

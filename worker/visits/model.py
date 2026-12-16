@@ -140,13 +140,14 @@ def valid_code(value):
     return bool(re.fullmatch(r'[A-ZА-ЯЁ]{1,6}\d{1,9}[A-ZА-ЯЁ\d]{0,6}', value))
 
 
-def read_registry(rows, fills, month, year, captured_at):
+def read_registry(rows, fills, month, year, captured_at, *, require_service_status=False):
     if month not in MONTHS or not 2000 <= year <= 2100:
         raise ValueError('Некорректный период ТО.')
     if not rows or len(rows) != len(fills) or any(len(row) != len(fill) for row, fill in zip(rows, fills)):
         raise ValueError('Значения и цвета реестра не совпадают.')
     aliases = {'code': ('код', 'кодобъекта'), 'city': ('город',), 'electrician': ('электрики',),
                'title': ('объект', 'наименованиеобъекта'), 'address': ('адрес',),
+               'service_status': ('статусобслуживания',),
                'month': (month.lower(), MONTH_ALIASES[MONTHS.index(month)])}
     comment_headers = ('комментарийтехотдел', 'комментарии', 'комментарий', 'комментарииирины')
     cols = None
@@ -165,6 +166,11 @@ def read_registry(rows, fills, month, year, captured_at):
     sites = {}
     codes = defaultdict(list)
     warnings, duplicates = [], []
+    if cols['service_status'] is None:
+        message = 'В копии реестра отсутствует столбец «Статус обслуживания».'
+        if require_service_status:
+            raise ValueError(f'{message} Обновите BoykovVisitPush.gs и запустите boykovVisitsPushNow.')
+        warnings.append(f'{message} Для исключения архива загрузите файл с этим столбцом.')
     for index in range(start, len(rows)):
         row = rows[index]
         number = index+1
@@ -173,6 +179,9 @@ def read_registry(rows, fills, month, year, captured_at):
             col = cols[field]
             return row[col].strip() if col is not None and col < len(row) else ''
 
+        service_status = ' '.join(val('service_status').casefold().split())
+        if service_status in ('архив', 'в архиве'):
+            continue
         code, mark = val('code').upper(), val('month')
         title, address = val('title'), val('address')
         key = (code, ' '.join(title.casefold().split()), ' '.join(address.casefold().split()))
