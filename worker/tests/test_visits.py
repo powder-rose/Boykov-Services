@@ -46,6 +46,18 @@ def fixture_xlsx():
 
 
 class VisitTests(unittest.TestCase):
+    def assert_a4_tables(self, document):
+        self.assertEqual(len(document.tables), 3)
+        for section in document.sections:
+            self.assertAlmostEqual(section.page_width.mm, 210, places=1)
+            self.assertAlmostEqual(section.page_height.mm, 297, places=1)
+            available = section.page_width - section.left_margin - section.right_margin
+            for table in document.tables:
+                self.assertFalse(table.autofit)
+                self.assertLessEqual(sum(column.width for column in table.columns), available)
+                for row in table.rows:
+                    self.assertLessEqual(sum(cell.width for cell in row.cells), available)
+
     def test_exact_classification_and_grouping(self):
         rows, fills = grid()
         report = read_registry(rows,fills,'Ноябрь',2026,'2026-11-23T09:26:00+03:00')
@@ -66,7 +78,7 @@ class VisitTests(unittest.TestCase):
             ['', 'Объект закрыт', '', 'D2', 'Объект 2', 'Адрес 2', 'Москва', 'Иванов', '1'],
             ['', '', '', 'D3', 'Объект 3', 'Адрес 3', 'Москва', 'Иванов', '1'],
         ]
-        fills = [['#ffffff'] * 8 + [color] for color in ('#ffffff', '#92d050', '#92d050', '#ffff00')]
+        fills = [['#ffffff'] * 8 + [color] for color in ('#ffffff', '#4a86e8', '#92d050', '#ffff00')]
         report = read_registry(rows, fills, 'Сентябрь', 2026, '2026-09-10T09:00:00+03:00')
         self.assertEqual([site.status for site in report.sites], ['paused', 'closed', 'sent'])
 
@@ -91,8 +103,9 @@ class VisitTests(unittest.TestCase):
             document = client.get(f'/visits/snapshots/{sid}/docx')
             self.assertEqual(document.status_code,200,document.text[:100] if document.status_code!=200 else '')
             content = Document(io.BytesIO(document.content))
-            self.assertEqual(len(content.tables),3)
-            self.assertEqual([content.tables[0].cell(i,1).text for i in range(1,9)], ['6','2','1','1','1','1','4','25,0%'])
+            self.assert_a4_tables(content)
+            self.assertEqual([row.cells[1].text for row in content.tables[0].rows[1:]],
+                             ['6','2','1','1','0','1','1','1','4','25,0%'])
             self.assertEqual(client.get(f'/visits/snapshots/{sid}/docx').content,document.content)
             fills[1][-1] = fills[7][-1] = '#ffff00'
             second = client.post('/visits/capture',json={**payload,'capturedAt':'2026-11-24T06:26:00Z'}).json()['snapshot']['id']
@@ -101,11 +114,50 @@ class VisitTests(unittest.TestCase):
             self.assertEqual(len(client.get('/visits/history?month=11&year=2026').json()['items']),2)
             comparison_doc = client.get(f'/visits/compare/docx?first={sid}&last={second}')
             self.assertEqual(comparison_doc.status_code,200)
-            self.assertEqual(len(Document(io.BytesIO(comparison_doc.content)).tables),3)
+            self.assert_a4_tables(Document(io.BytesIO(comparison_doc.content)))
             uploaded = client.post('/visits/upload',data={'month':'11','year':'2026'},files={'file':('registry.xlsx',fixture_xlsx())})
             self.assertEqual(uploaded.status_code,200,uploaded.text)
             self.assertEqual(uploaded.json()['totals']['planned'],6)
             self.assertEqual(uploaded.json()['snapshot']['source_kind'],'manual-xlsx')
+
+    def test_completed_visit_without_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = FastAPI()
+            register_visit_routes(app, Path(directory))
+            client = TestClient(app)
+            rows, fills = grid()
+            payload = dict(month=11, year=2026, rows=rows, fills=fills, capturedAt='2026-11-23T06:26:00Z')
+            pending = client.post('/visits/capture', json=payload).json()['snapshot']['id']
+            fills[1][-1] = fills[7][-1] = '#4A86E8'
+            blue_result = client.post('/visits/capture', json=payload)
+            self.assertEqual(blue_result.status_code, 200, blue_result.text)
+            blue = blue_result.json()
+            visited = blue['snapshot']['id']
+            self.assertNotEqual(pending, visited)
+            self.assertEqual(blue['snapshot']['completed'], 2)
+            for key, value in {'completed': 2, 'sent': 1, 'without_report': 1, 'pending': 1,
+                               'unknown': 1, 'active': 4, 'completion': 50}.items():
+                self.assertEqual(blue['totals'][key], value, key)
+            for key in ('cities', 'electricians'):
+                self.assertEqual(sum(group['without_report'] for group in blue[key]), 1)
+                self.assertEqual(sum(group['completed'] for group in blue[key]), 2)
+            document = client.get(f'/visits/snapshots/{visited}/docx')
+            self.assertEqual(document.status_code, 200)
+            tables = Document(io.BytesIO(document.content)).tables
+            self.assertEqual(tables[0].cell(5, 1).text, '1')
+            self.assertEqual(tables[1].cell(0, 4).text, 'Без отчёта')
+            self.assertEqual(tables[1].rows[-1].cells[4].text, '1')
+
+            fills[1][-1] = fills[7][-1] = '#ffff00'
+            yellow = client.post('/visits/capture', json=payload).json()
+            reported = yellow['snapshot']['id']
+            self.assertEqual(yellow['totals']['completed'], 2)
+            self.assertEqual(yellow['totals']['without_report'], 0)
+            self.assertEqual(yellow['totals']['completion'], 50)
+            new_visit = client.get(f'/visits/compare?first={pending}&last={visited}').json()
+            new_report = client.get(f'/visits/compare?first={visited}&last={reported}').json()
+            self.assertEqual((new_visit['became_completed'], new_visit['reports_finished']), (1, 0))
+            self.assertEqual((new_report['became_completed'], new_report['reports_finished']), (0, 1))
 
 
 if __name__ == '__main__':

@@ -6,6 +6,8 @@ import re
 
 MONTHS = ('Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь')
 MONTH_ALIASES = ('янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сент', 'окт', 'ноя', 'дек')
+COMPLETED_STATUSES = frozenset(('sent', 'without_report'))
+ACTIVE_STATUSES = COMPLETED_STATUSES | {'pending', 'unknown'}
 
 
 @dataclass(frozen=True)
@@ -29,10 +31,15 @@ class Totals:
     unknown: int = 0
     paused: int = 0
     closed: int = 0
+    without_report: int = 0
+
+    @property
+    def completed(self):
+        return self.sent + self.without_report
 
     @property
     def completion(self):
-        return self.sent / self.active * 100 if self.active else 0.0
+        return self.completed / self.active * 100 if self.active else 0.0
 
 
 @dataclass(frozen=True)
@@ -52,7 +59,7 @@ class MonthlyReport:
 
     @property
     def active_sites(self):
-        return tuple(s for s in self.sites if s.status in ('pending', 'sent', 'unknown'))
+        return tuple(s for s in self.sites if s.status in ACTIVE_STATUSES)
 
     def by_city(self):
         return group_sites(self.active_sites, lambda s: normalize_city(s.city))
@@ -65,9 +72,9 @@ def counts(sites):
     tally = defaultdict(int)
     for site in sites:
         tally[site.status] += 1
-    active = sum(tally[s] for s in ('pending', 'sent', 'unknown'))
+    active = sum(tally[s] for s in ACTIVE_STATUSES)
     return Totals(active + tally['paused'] + tally['closed'], active, tally['pending'],
-                  tally['sent'], tally['unknown'], tally['paused'], tally['closed'])
+                  tally['sent'], tally['unknown'], tally['paused'], tally['closed'], tally['without_report'])
 
 
 def group_sites(sites, key):
@@ -115,6 +122,8 @@ def classify_fill(rgb):
     text = (rgb or '').lstrip('#')
     if not re.fullmatch(r'[0-9a-fA-F]{6}', text):
         return 'unknown'
+    if text.lower() == '4a86e8':
+        return 'without_report'
     r, g, b = (int(text[i:i+2], 16) for i in (0, 2, 4))
     if g >= 95 and g-r >= 10 and g-b >= 12:
         return 'pending'
