@@ -568,6 +568,11 @@ code {
   font-weight: 500;
   color: #363e31;
 }
+.breadcrumb-parent {
+  color: #526148;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .topbar-actions {
   display: flex;
   align-items: center;
@@ -2324,8 +2329,11 @@ code {
   .breadcrumb > span:first-of-type {
     display: none;
   }
-  .breadcrumb > svg {
+  .breadcrumb > span + svg {
     display: none;
+  }
+  .breadcrumb-parent ~ strong {
+    white-space: normal;
   }
   .service-grid {
     grid-template-columns: 1fr;
