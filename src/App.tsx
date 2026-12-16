@@ -14,7 +14,6 @@ import {
   CircleHelp,
   FileText,
   History as HistoryIcon,
-  CalendarCheck,
   ClipboardList,
   Images,
   Inbox,
@@ -60,7 +59,6 @@ const navigation = [
   },
   { id: "photo-bank", label: "Фотобанк", icon: Images },
   { id: "technical", label: "Техотдел", icon: ClipboardList },
-  { id: "technical-visits", label: "Контроль объездов", icon: CalendarCheck },
   { id: "leads", label: "Заявки", icon: Inbox },
   { id: "docs-customers", label: "Клиенты BoykovDocs", icon: ContactRound },
   { id: "statistics", label: "Статистика", icon: BarChart3 },
@@ -75,10 +73,11 @@ const navigation = [
   { id: "settings", label: "Подключения", icon: Settings2 },
   { id: "accounts", label: "Аккаунты", icon: UsersRound },
 ] as const;
-const getPage = (): Page =>
-  navigation.some((n) => n.id === location.hash.slice(1))
-    ? (location.hash.slice(1) as Page)
-    : "overview";
+function getPage(): Page {
+  const hash = location.hash.slice(1);
+  if (hash === "technical-visits") return "technical-visits";
+  return navigation.find((item) => item.id === hash)?.id ?? "overview";
+}
 const emptyDashboard: Dashboard = {
   events: [],
   documentsAvailable: true,
@@ -247,6 +246,8 @@ export default function App() {
     );
   if (!session.authenticated)
     return <Login configured={session.configured} onLogin={checkSession} />;
+  const isVisitPage = page === "technical-visits";
+  const activeSection = isVisitPage ? "technical" : page;
   const today = new Intl.DateTimeFormat("ru", {
     day: "numeric",
     month: "long",
@@ -289,9 +290,15 @@ export default function App() {
                   <div className="nav-group">{item.group}</div>
                 )}
                 <button
-                  className={`nav-item ${page === item.id ? "active" : ""}`}
+                  className={`nav-item ${activeSection === item.id ? "active" : ""}`}
                   onClick={() => navigate(item.id)}
-                  aria-current={page === item.id ? "page" : undefined}
+                  aria-current={
+                    activeSection === item.id
+                      ? isVisitPage
+                        ? "location"
+                        : "page"
+                      : undefined
+                  }
                 >
                   <item.icon size={19} strokeWidth={1.7} />
                   <span>{item.label}</span>
@@ -303,7 +310,7 @@ export default function App() {
                       {dashboard.stats.newLeads}
                     </span>
                   )}
-                  {page === item.id && <span className="nav-dot" />}
+                  {activeSection === item.id && <span className="nav-dot" />}
                 </button>
               </div>
             ))}
@@ -359,9 +366,23 @@ export default function App() {
             >
               <Menu size={22} />
             </button>
-            <span>Пространство</span>
-            <ChevronRight size={13} />
-            <strong>{navigation.find((n) => n.id === page)?.label}</strong>
+            {isVisitPage ? (
+              <a
+                className="breadcrumb-parent"
+                href="#technical"
+                onClick={() => navigate("technical")}
+              >
+                Техотдел
+              </a>
+            ) : (
+              <span>Пространство</span>
+            )}
+            <ChevronRight size={13} aria-hidden="true" />
+            <strong>
+              {isVisitPage
+                ? "Контроль объездов"
+                : navigation.find((item) => item.id === page)?.label}
+            </strong>
           </div>
           <div className="topbar-actions">
             <span className="today">{today}</span>
@@ -427,7 +448,7 @@ export default function App() {
           <div hidden={page !== "technical"} className="page">
             <Technical onOpenVisits={() => navigate("technical-visits")} />
           </div>
-          {page === "technical-visits" && (
+          {isVisitPage && (
             <div className="page">
               <Suspense fallback={<Loading />}>
                 <VisitControl />
