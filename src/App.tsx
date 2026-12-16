@@ -30,6 +30,7 @@ import {
   MessageCircle,
 } from "lucide-react";
 import { api, post, errorText, dateTime } from "./api";
+import { useVisiblePolling } from "./useVisiblePolling";
 import { Loading, Notice, Status } from "./components/Common";
 import Login from "./pages/Login";
 import Overview from "./pages/Overview";
@@ -80,6 +81,29 @@ const emptyDashboard: Dashboard = {
   documentsAvailable: true,
   stats: { documents: 0, batches: 0, active: 0 },
 };
+function isDashboard(data: Dashboard) {
+  return (
+    Array.isArray(data?.events) &&
+    typeof data.documentsAvailable === "boolean" &&
+    Number.isFinite(data.stats?.documents) &&
+    Number.isFinite(data.stats?.batches) &&
+    Number.isFinite(data.stats?.active) &&
+    data.events.every(
+      (job) =>
+        typeof job?.title === "string" &&
+        typeof job.createdAt === "string" &&
+        Number.isFinite(Date.parse(job.createdAt)),
+    )
+  );
+}
+
+function isSystem(data: System) {
+  return (
+    typeof data?.documents?.available === "boolean" &&
+    typeof data.documents.aiConfigured === "boolean" &&
+    typeof data.wordstat?.configured === "boolean"
+  );
+}
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [page, setPage] = useState<Page>(getPage);
@@ -100,24 +124,32 @@ export default function App() {
   const sessionRef = useRef(false);
   const checkSession = useCallback(async () => {
     try {
-      const value = await api<Session>("/auth/session");
+      const value = await api<Session>(
+        "/auth/session",
+        {},
+        (data) =>
+          typeof data?.authenticated === "boolean" &&
+          typeof data.configured === "boolean",
+      );
       setSession(value);
       setInitialError("");
     } catch (error) {
       setInitialError(errorText(error));
     }
   }, []);
-  const refresh = useCallback(async () => {
-    const result = await Promise.allSettled([
-      api<Dashboard>("/dashboard"),
-      api<System>("/system"),
+  const loadWorkspace = useCallback(async (signal: AbortSignal) => {
+    const [dashboardResult, systemResult] = await Promise.allSettled([
+      api<Dashboard>("/dashboard", { signal }, isDashboard),
+      api<System>("/system", { signal }, isSystem),
     ]);
-    if (!sessionRef.current) return;
-    if (result[0].status === "fulfilled") {
-      setDashboard(result[0].value);
-      setError("");
-    } else setError(errorText(result[0].reason));
-    if (result[1].status === "fulfilled") setSystem(result[1].value);
+    if (!sessionRef.current || signal.aborted) return;
+    if (dashboardResult.status === "fulfilled")
+      setDashboard(dashboardResult.value);
+    if (systemResult.status === "fulfilled") setSystem(systemResult.value);
+    const failure = [dashboardResult, systemResult].find(
+      (result) => result.status === "rejected",
+    );
+    setError(failure ? errorText(failure.reason) : "");
   }, []);
   useEffect(() => {
     void checkSession();
@@ -143,10 +175,12 @@ export default function App() {
       location.hash = "cabinet";
       setPage("cabinet");
     }
-    void refresh();
-    const timer = setInterval(refresh, 10000);
-    return () => clearInterval(timer);
-  }, [session?.authenticated, session?.account?.id, refresh]);
+  }, [session?.authenticated, session?.account?.id]);
+  const refresh = useVisiblePolling(
+    Boolean(session?.authenticated),
+    10000,
+    loadWorkspace,
+  );
   useEffect(() => {
     if (
       session?.authenticated &&
@@ -461,6 +495,7 @@ export default function App() {
           </div>
           <div hidden={page !== "wordstat"} className="page">
             <Wordstat
+              active={page === "wordstat"}
               system={system}
               selectedId={selectedBatch}
               onChange={refresh}

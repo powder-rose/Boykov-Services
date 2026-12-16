@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowRight,
@@ -11,12 +11,30 @@ import {
 } from "lucide-react";
 import { api, post, errorText, dateTime, number } from "../api";
 import { Empty, Notice, PageHead, Status } from "../components/Common";
+import { useVisiblePolling } from "../useVisiblePolling";
 import type { Batch, System } from "../types";
+
+function isBatch(data: Batch) {
+  return (
+    typeof data?.id === "string" &&
+    typeof data.status === "string" &&
+    typeof data.createdAt === "string" &&
+    Number.isFinite(Date.parse(data.createdAt)) &&
+    (!data.retryAt || Number.isFinite(Date.parse(data.retryAt))) &&
+    Array.isArray(data.queries) &&
+    data.queries.every((query) => typeof query === "string") &&
+    Array.isArray(data.items) &&
+    data.items.every((item) => typeof item?.phrase === "string")
+  );
+}
+
 export default function Wordstat({
+  active: isPageActive,
   system,
   selectedId,
   onChange,
 }: {
+  active: boolean;
   system: System | null;
   selectedId: string | null;
   onChange: () => void;
@@ -27,6 +45,7 @@ export default function Wordstat({
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [pollError, setPollError] = useState("");
   const [filter, setFilter] = useState("");
   const [viewLimit, setViewLimit] = useState(100);
   const [loaded, setLoaded] = useState(false);
@@ -45,59 +64,57 @@ export default function Wordstat({
   useEffect(() => {
     if (selectedId) setCurrentId(selectedId);
   }, [selectedId]);
-  useEffect(() => {
-    let stopped = false;
-    async function refresh() {
-      try {
-        const data = await api<{ batches: Batch[] }>("/wordstat/batches");
-        if (!stopped) {
-          setBatches(data.batches);
-          setCurrentId((id) => id || data.batches[0]?.id || null);
-          setLoaded(true);
-        }
-      } catch (error) {
-        if (!stopped) {
-          setError(errorText(error));
-          setLoaded(true);
-        }
-      }
+  const loadBatches = useCallback(async (signal: AbortSignal) => {
+    try {
+      const { batches: recent } = await api<{ batches: Batch[] }>(
+        "/wordstat/batches",
+        { signal },
+        (data) => Array.isArray(data?.batches) && data.batches.every(isBatch),
+      );
+      if (signal.aborted) return;
+      setBatches(recent);
+      setCurrentId((id) => id || recent[0]?.id || null);
+      setPollError("");
+    } catch (error) {
+      if (!signal.aborted) setPollError(errorText(error));
+    } finally {
+      if (!signal.aborted) setLoaded(true);
     }
-    void refresh();
-    const timer = setInterval(refresh, 3000);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-    };
   }, []);
+  const refreshBatches = useVisiblePolling(isPageActive, 3000, loadBatches);
   // Old completed runs outside the recent list remain addressable from the common history.
   useEffect(() => {
     if (
+      !isPageActive ||
       !currentId ||
       !loaded ||
       batches.some((batch) => batch.id === currentId)
     )
       return;
-    let stopped = false;
-    api<Batch>(`/wordstat/batch/${currentId}`)
+    const request = new AbortController();
+    api<Batch>(
+      `/wordstat/batch/${currentId}`,
+      { signal: request.signal },
+      isBatch,
+    )
       .then((batch) => {
-        if (!stopped) setBatches((items) => [...items, batch]);
+        if (!request.signal.aborted) setBatches((items) => [...items, batch]);
       })
       .catch((error) => {
-        if (!stopped) setError(errorText(error));
+        if (!request.signal.aborted) setError(errorText(error));
       });
-    return () => {
-      stopped = true;
-    };
-  }, [currentId, loaded, batches]);
+    return () => request.abort();
+  }, [isPageActive, currentId, loaded, batches]);
   async function start(event: React.FormEvent) {
     event.preventDefault();
     setError("");
     setBusy(true);
     try {
-      const batch = await post<Batch>("/wordstat/batch/start", {
-        queries: phrases,
-        regionId: region,
-      });
+      const batch = await post<Batch>(
+        "/wordstat/batch/start",
+        { queries: phrases, regionId: region },
+        isBatch,
+      );
       setBatches((old) => [batch, ...old]);
       setCurrentId(batch.id);
       setFilter("");
@@ -116,6 +133,7 @@ export default function Wordstat({
       const batch = await post<Batch>(
         `/wordstat/batch/${current.id}/resume`,
         {},
+        isBatch,
       );
       setBatches((old) => old.map((b) => (b.id === batch.id ? batch : b)));
       onChange();
@@ -240,6 +258,18 @@ export default function Wordstat({
           </div>
         </section>
         <div className="wordstat-results">
+          {pollError && (
+            <Notice tone="warning">
+              Не удалось обновить сборы Wordstat. {pollError}{" "}
+              <button
+                type="button"
+                className="text-button"
+                onClick={refreshBatches}
+              >
+                Повторить
+              </button>
+            </Notice>
+          )}
           {error && <Notice tone="error">{error}</Notice>}
           <section className="panel">
             <div className="panel-heading">
