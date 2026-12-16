@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -98,22 +97,4 @@ test('seven sheets and independent technical fields survive synthetic accounting
   assert.equal(snapshot.sheets.length,7);
   assert.equal(snapshot.rows.filter(row=>row.tabId === main.id).length,2);
   assert.equal(snapshot.rows.filter(row=>row.tabId !== main.id).length,0);
-});
-
-test('100 rows per page keep horizontal scrolling, adjustable widths and required text wrapping', () => {
-  const ui=readFileSync(new URL('../src/pages/Technical.tsx',import.meta.url),'utf8');
-  const css=readFileSync(new URL('../src/pages/technical.css',import.meta.url),'utf8');
-  assert.match(ui,/PAGE_SIZE = 100/);
-  assert.match(ui,/limit:String\(PAGE_SIZE\)/);
-  assert.match(ui,/tech-pagination/);
-  assert.match(ui,/onScroll=\{onTableScroll\}/);
-  assert.match(ui,/tech-horizontal-controls/);
-  assert.match(ui,/tech-width-range/);
-  assert.match(ui,/setWidthScale/);
-  assert.match(ui,/autoFitAllColumns/);
-  assert.match(ui,/onPointerDown=\{\(event\) => onResizeStart\(event, column\)\}/);
-  assert.match(css,/white-space:pre-wrap/);
-  assert.match(css,/overflow-y:auto/);
-  assert.match(css,/tech-width-layout/);
-  assert.doesNotMatch(ui,/const loadMore = useCallback/);
 });

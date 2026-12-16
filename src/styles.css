@@ -767,6 +767,9 @@ code {
   grid-template-columns: 1fr 1fr;
   gap: 19px;
 }
+.technical-visit-link {
+  margin-top: 20px;
+}
 .service-card {
   border-radius: 14px;
   padding: 24px 27px 19px;

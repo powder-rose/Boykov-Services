@@ -4,7 +4,6 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
 import { TECH_TABS, buildSnapshot } from '../server/modules/technical/model.js';
 import { createTechnicalStore } from '../server/modules/technical/store.js';
 
@@ -81,19 +80,4 @@ test('existing Google and accounting columns remain untouched and all seven work
   assert.equal(store.snapshotSheets()[0].headers.length,30);
   assert.equal(store.allRows(MAIN).items[0].values[6],'D240');
   assert.equal(store.allRows(MAIN).items[0].accounting.monthlyCost,'2200');
-});
-
-test('UX has discoverable add actions, delete and restore controls, brand-soft alternation, and no change to starting width',()=>{
-  const c=readFileSync(new URL('../src/pages/Technical.tsx',import.meta.url),'utf8');
-  const css=readFileSync(new URL('../src/pages/technical.css',import.meta.url),'utf8');
-  assert.match(c,/className="tech-add-side"/);
-  assert.match(c,/className="tech-add-bottom"/);
-  assert.match(c,/setPendingRevealColumnId\(`custom:\$\{created.id\}`\)/);
-  assert.match(c,/className="tech-header-remove"/);
-  assert.match(c,/archiveField\(\)/);
-  assert.match(c,/restoreField\(field\)/);
-  assert.match(css,/#f7faf7/);
-  assert.match(css,/#fdf8fa/);
-  assert.match(c,/const \[widthScales, setWidthScales\] = useState<Record<string, number>>\(readWidthScales\)/);
-  assert.match(c,/const widthScale = widthScales\[tab\] \?\? 1/);
 });

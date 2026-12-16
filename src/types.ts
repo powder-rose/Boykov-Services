@@ -6,6 +6,7 @@ export type Page =
   | "leads"
   | "statistics"
   | "technical"
+  | "technical-visits"
   | "wordstat"
   | "dzen"
   | "history"
