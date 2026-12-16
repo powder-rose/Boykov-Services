@@ -59,6 +59,17 @@ class VisitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_registry(rows,fills,'Январь',2026,'2026-11-23T09:26:00+03:00')
 
+    def test_linked_sheet_headers_and_comment_priority(self):
+        rows = [
+            ['Комментарии Ирины', 'КОММЕНТАРИИ', 'КОММЕНТАРИЙ ТЕХОТДЕЛ', 'КОД', 'Объект', 'Адрес', 'Город', 'Электрики', 'Сент.'],
+            ['', 'Не работаем', 'НА ПАУЗЕ', 'D1', 'Объект 1', 'Адрес 1', 'Москва', 'Иванов', '1'],
+            ['', 'Объект закрыт', '', 'D2', 'Объект 2', 'Адрес 2', 'Москва', 'Иванов', '1'],
+            ['', '', '', 'D3', 'Объект 3', 'Адрес 3', 'Москва', 'Иванов', '1'],
+        ]
+        fills = [['#ffffff'] * 8 + [color] for color in ('#ffffff', '#92d050', '#92d050', '#ffff00')]
+        report = read_registry(rows, fills, 'Сентябрь', 2026, '2026-09-10T09:00:00+03:00')
+        self.assertEqual([site.status for site in report.sites], ['paused', 'closed', 'sent'])
+
     def test_shared_archive_and_docx(self):
         with tempfile.TemporaryDirectory() as directory:
             app = FastAPI()
@@ -72,6 +83,9 @@ class VisitTests(unittest.TestCase):
             self.assertEqual(first['totals']['planned'],6)
             self.assertEqual(first['snapshot']['captured_at'],'2026-11-23T09:26:00+03:00')
             sid = first['snapshot']['id']
+            new_app = FastAPI()
+            register_visit_routes(new_app, Path(directory), 'another-spreadsheet')
+            self.assertEqual(TestClient(new_app).get('/visits/history?month=11&year=2026').json(), {'items': []})
             self.assertEqual(client.post('/visits/capture',json=payload).json()['snapshot']['id'],sid)
             self.assertEqual(client.post('/visits/capture',json={**payload,'year':2025}).status_code,409)
             document = client.get(f'/visits/snapshots/{sid}/docx')

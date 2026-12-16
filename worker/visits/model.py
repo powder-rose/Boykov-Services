@@ -137,15 +137,17 @@ def read_registry(rows, fills, month, year, captured_at):
     if not rows or len(rows) != len(fills) or any(len(row) != len(fill) for row, fill in zip(rows, fills)):
         raise ValueError('Значения и цвета реестра не совпадают.')
     aliases = {'code': ('код', 'кодобъекта'), 'city': ('город',), 'electrician': ('электрики',),
-               'comment': ('комментарий',), 'title': ('объект', 'наименованиеобъекта'), 'address': ('адрес',),
+               'title': ('объект', 'наименованиеобъекта'), 'address': ('адрес',),
                'month': (month.lower(), MONTH_ALIASES[MONTHS.index(month)])}
+    comment_headers = ('комментарийтехотдел', 'комментарии', 'комментарий', 'комментарииирины')
     cols = None
     for i, header in enumerate(rows[:30]):
         keys = [header_key(h) for h in header]
         if not any(key in keys for key in aliases['code']):
             continue
         cols = {field: next((j for j, key in enumerate(keys) if key in names), None) for field, names in aliases.items()}
-        if any(cols[field] is None for field in ('code', 'city', 'electrician', 'comment', 'month')):
+        comment_cols = [keys.index(key) for key in comment_headers if key in keys]
+        if not comment_cols or any(cols[field] is None for field in ('code', 'city', 'electrician', 'month')):
             raise ValueError('В реестре отсутствуют обязательные столбцы выбранного месяца.')
         start = i+1
         break
@@ -172,8 +174,10 @@ def read_registry(rows, fills, month, year, captured_at):
         if not valid_code(code):
             warnings.append(f'Строка {number}: отметка ТО без корректного кода объекта.')
             continue
-        comment = val('comment')
-        status = status_from_comment(comment) or classify_fill(fills[index][cols['month']])
+        comments = [row[col].strip() for col in comment_cols if col < len(row) and row[col].strip()]
+        status = next((state for item in comments if (state := status_from_comment(item))), None)
+        status = status or classify_fill(fills[index][cols['month']])
+        comment = ' | '.join(comments)
         site = Site(code, title, address, val('city'), val('electrician') or 'Не указано', comment, status, number)
         previous = sites.get(key)
         if previous is None:

@@ -285,8 +285,8 @@ export default function VisitControl() {
           <details className="visit-control__warnings">
             <summary>Ручная загрузка XLSX</summary>
             <p>
-              Используйте, если синхронизация недоступна. Дата снимка — время
-              загрузки, а не дата изменений файла.
+              Загрузите XLSX из вкладки реестра объездов. Время снимка
+              соответствует моменту загрузки.
             </p>
             <div className="visit-control__controls">
               <label>

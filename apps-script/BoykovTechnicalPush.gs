@@ -41,13 +41,10 @@ function boykovTechPushNow() {
     BOYKOV_TECH_WORK_TABS.forEach(function(tab) {
       const sheet = workbook.getSheetByName(tab.title);
       if (!sheet) throw new Error('В ДОП.РАБОТЫ не найдена вкладка: ' + tab.title);
-      const rows=boykovTechRead_(sheet);
-      const fills=tab.id===BOYKOV_TECH_WORK_TABS[0].id
-        ? sheet.getRange(1,1,rows.length,rows[0].length).getBackgrounds() : null;
-      inputs.push({key:'workbook:' + tab.id, rows:rows, fills:fills});
+      inputs.push({key:'workbook:' + tab.id, rows:boykovTechRead_(sheet)});
     });
     const prepared = inputs.map(function(item) {
-      return {key:item.key, parts:boykovTechChunks_(item.rows), fills:item.fills};
+      return {key:item.key, parts:boykovTechChunks_(item.rows)};
     });
     const runId = Utilities.getUuid();
     const expected = {};
@@ -55,12 +52,8 @@ function boykovTechPushNow() {
     boykovTechPost_(config, 'start', {runId:runId,expected:expected});
     let count = 0;
     prepared.forEach(function(item) {
-      let offset=0;
       item.parts.forEach(function(rows,index) {
-        const payload={runId:runId,key:item.key,index:index,rows:rows};
-        if (item.fills) payload.fills=item.fills.slice(offset,offset+rows.length);
-        boykovTechPost_(config,'chunk',payload);
-        offset+=rows.length;
+        boykovTechPost_(config,'chunk',{runId:runId,key:item.key,index:index,rows:rows});
         count += 1;
       });
     });

@@ -2,6 +2,11 @@ import { timingSafeEqual } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import multer from "multer";
+import {
+  registerVisitImport,
+  visitSpreadsheetId,
+  VISIT_SHEET_ID,
+} from "./visit-import.js";
 
 const bad = (message, status = 400) =>
   Object.assign(new Error(message), { status });
@@ -26,6 +31,9 @@ const id = (value) => integer(value, 1, Number.MAX_SAFE_INTEGER);
 
 export function createVisitRoutes(store, worker, env = process.env) {
   const botToken = env.TECH_VISITS_BOT_TOKEN || "";
+  const spreadsheetId = visitSpreadsheetId(env);
+  const sourceSnapshot = () =>
+    spreadsheetId ? store.visitSource(spreadsheetId, VISIT_SHEET_ID) : null;
 
   const authorizeBot = (req, res, next) => {
     res.set("Cache-Control", "no-store");
@@ -59,15 +67,15 @@ export function createVisitRoutes(store, worker, env = process.env) {
 
   function register(app, prefix, ...middleware) {
     app.get(`${prefix}/source`, ...middleware, (req, res) => {
-      const source = store.visitSource();
+      const source = sourceSnapshot();
       res.json({ capturedAt: source?.capturedAt || null });
     });
     app.post(`${prefix}/refresh`, ...middleware, async (req, res) => {
       const selected = period(req.body);
-      const source = store.visitSource();
+      const source = sourceSnapshot();
       if (!source)
         throw bad(
-          "Нет снимка с цветами. Обновите Apps Script и выполните полный импорт boykovTechPushNow.",
+          "Нет снимка заданного реестра с цветами. Запустите boykovVisitsPushNow в Apps Script таблицы объездов.",
           503,
         );
       await json(res, "/visits/capture", {
@@ -99,6 +107,7 @@ export function createVisitRoutes(store, worker, env = process.env) {
   }
 
   return {
+    registerImport: (app) => registerVisitImport(app, store, env),
     registerBot: (app) =>
       register(app, "/hooks/technical/visits", authorizeBot),
     registerWeb: (app) => {

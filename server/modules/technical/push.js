@@ -3,7 +3,6 @@ import { ACCOUNTING_TAB, TECH_TABS, buildSnapshot } from './model.js';
 
 const ACCOUNTING_KEY = 'accounting';
 const WORKBOOK_PREFIX = 'workbook:';
-const VISIT_KEY = WORKBOOK_PREFIX + TECH_TABS[0].id;
 const CHUNK_MAX_ROWS = 120;
 const MAX_CELL_LENGTH = 30000;
 const MAX_COLUMNS = 80;
@@ -23,7 +22,7 @@ export function samePushToken(token, expected) {
   return a.length === b.length && a.length >= 32 && timingSafeEqual(a, b);
 }
 
-function normalizeRows(rows, limit = CHUNK_MAX_ROWS) {
+export function normalizeRows(rows, limit = CHUNK_MAX_ROWS) {
   if (!Array.isArray(rows) || !rows.length || rows.length > limit)
     throw forbidden('Некорректное число строк в пакете');
   return rows.map((row) => {
@@ -39,7 +38,7 @@ function normalizeRows(rows, limit = CHUNK_MAX_ROWS) {
   });
 }
 
-function validRunId(value) {
+export function validRunId(value) {
   if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value))
     throw forbidden('Некорректный идентификатор импорта');
   return value;
@@ -103,33 +102,19 @@ export function createTechnicalPushReceiver(store, env = process.env) {
     if (active?.id === runId) return {ok: true, alreadyStarted: true};
     if (activeAccounting && Date.now() - activeAccounting.started < RUN_LIFETIME_MS)
       throw forbidden('Идёт сверка бухгалтерии. Повторите полный импорт позже.', 409);
-    active = {id: runId, started: Date.now(), expected: counts, parts: new Map(), fills: new Map()};
+    active = {id: runId, started: Date.now(), expected: counts, parts: new Map()};
     return {ok: true, requiredSources: permittedKeys.length};
   };
-  const chunk = ({runId, key, index, rows, fills}) => {
+  const chunk = ({runId, key, index, rows}) => {
     const run = checkActive(runId);
     validateSourceKey(key);
     if (!Number.isInteger(index) || index < 0 || index >= run.expected[key])
       throw forbidden('Неверный номер части');
     const normalized = normalizeRows(rows);
-    if (fills !== undefined) {
-      if (key !== VISIT_KEY || !Array.isArray(fills) || fills.length !== normalized.length ||
-          fills.some((row,i) => !Array.isArray(row) || row.length !== normalized[i].length ||
-            row.some(color => typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color))))
-        throw forbidden('Некорректная заливка ячеек реестра ТО');
-      const previousFills = run.fills.get(index);
-      if (previousFills && JSON.stringify(previousFills) !== JSON.stringify(fills))
-        throw forbidden('Повторная часть заливки отличается от исходной',409);
-    }
     const parts = run.parts.get(key) || new Map();
     const previous = parts.get(index);
     if (previous && JSON.stringify(previous) !== JSON.stringify(normalized))
       throw forbidden('Повторная часть импорта отличается от исходной', 409);
-    if (key === VISIT_KEY) {
-      if (previous && run.fills.has(index) !== (fills !== undefined))
-        throw forbidden('Повторная часть заливки отличается от исходной',409);
-      if (fills !== undefined) run.fills.set(index,fills);
-    }
     parts.set(index, normalized);
     run.parts.set(key, parts);
     return {ok: true, key, index};
@@ -149,11 +134,7 @@ export function createTechnicalPushReceiver(store, env = process.env) {
     }
     const snapshot = snapshotFromSources(sources);
     validateExisting(snapshot);
-    if (run.fills.size && run.fills.size !== run.expected[VISIT_KEY])
-      throw forbidden('Заливка реестра ТО передана не полностью',422);
-    const visitSource = run.fills.size ? {rows:sources[VISIT_KEY],fills:
-      Array.from({length:run.expected[VISIT_KEY]},(_,i)=>run.fills.get(i)).flat()} : null;
-    store.commitSnapshot(snapshot, sources, { accountingReconciled: true, visitSource });
+    store.commitSnapshot(snapshot, sources, { accountingReconciled: true });
     active = null;
     return {ok: true, counts: snapshot.counts, updatedAt: snapshot.updatedAt};
   };
