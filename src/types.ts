@@ -5,6 +5,7 @@ export type Page =
   | "contracts"
   | "leads"
   | "statistics"
+  | "photo-bank"
   | "technical"
   | "technical-visits"
   | "wordstat"

@@ -41,7 +41,12 @@ async function decode(file: File): Promise<ImageBitmap | HTMLImageElement> {
     URL.revokeObjectURL(url);
   }
 }
-async function jpeg(file: File, settings: Settings, signal?: AbortSignal) {
+export async function encodePhoto(
+  file: File,
+  settings: Pick<Settings, "maxSide" | "quality">,
+  signal?: AbortSignal,
+  mime: "image/jpeg" | "image/webp" = "image/jpeg",
+) {
   const image = await decode(file);
   let canvas: OffscreenCanvas | HTMLCanvasElement | undefined;
   try {
@@ -70,18 +75,18 @@ async function jpeg(file: File, settings: Settings, signal?: AbortSignal) {
     const blob =
       "convertToBlob" in canvas
         ? await canvas.convertToBlob({
-            type: "image/jpeg",
+            type: mime,
             quality: settings.quality / 100,
           })
         : await new Promise<Blob | null>((resolve) =>
             (canvas as HTMLCanvasElement).toBlob(
               resolve,
-              "image/jpeg",
+              mime,
               settings.quality / 100,
             ),
           );
     check(signal);
-    if (!blob || blob.type !== "image/jpeg")
+    if (!blob || blob.type !== mime)
       throw Error("Браузер не смог сжать фотографию.");
     return { bytes: new Uint8Array(await blob.arrayBuffer()), ...dimensions };
   } finally {
@@ -113,7 +118,7 @@ export async function convertLocally(
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     check(signal);
     try {
-      const page = await jpeg(files[i], settings, signal);
+      const page = await encodePhoto(files[i], settings, signal);
       check(signal);
       writer.add(page);
     } catch (error) {

@@ -1,0 +1,24 @@
+services:
+  app:
+    environment:
+      PHOTO_INBOX: /queue
+    volumes:
+      - photo-queue:/queue
+  photo-mail:
+    build:
+      context: .
+      dockerfile: integrations/photo-agent/Dockerfile
+    init: true
+    restart: unless-stopped
+    env_file:
+      - path: .env.photo-mail
+        format: raw
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - photo-queue:/queue
+      - photo-state:/state
+volumes:
+  photo-queue:
+  photo-state:

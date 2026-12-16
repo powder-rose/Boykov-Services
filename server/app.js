@@ -7,6 +7,7 @@ import { mkdir } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { registerPhotoExchange, registerPhotoBank } from "./modules/photo-bank/routes.js";
 import { installAuth } from "./auth.js";
 import { createTechnicalModule } from "./modules/technical/index.js";
 import { createVisitRoutes } from "./modules/technical/visits.js";
@@ -106,7 +107,9 @@ export async function createApp(options) {
   app.post("/hooks/docs-customers/commerce", docsCommerce.receive);
   app.post("/hooks/docs-customers/commerce/heartbeat", docsCommerce.heartbeat);
   app.post("/hooks/docs-customers/commerce/handshake", docsCommerce.handshake);
+  registerPhotoExchange(app, db, options.photoToken, options.photoSuggestion);
   installAuth(app, { ...options, db });
+  registerPhotoBank(app, db, options.photoInbox, options.photoSuggestion, options.photoAutoScreen);
   dzen.register(app);
   docsCommerce.register(app);
   docsSales.register(app);

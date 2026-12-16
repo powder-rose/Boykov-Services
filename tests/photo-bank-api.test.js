@@ -1,0 +1,312 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtemp, writeFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import express from "express";
+import { installAuth, hashPassword } from "../server/auth.js";
+import {
+  registerPhotoBank,
+  registerPhotoExchange,
+} from "../server/modules/photo-bank/routes.js";
+import { reportInbox } from "../server/modules/photo-bank/inbox.js";
+import { photoStore } from "../server/modules/photo-bank/store.js";
+
+const content = "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA";
+const pixel = Buffer.from(content, "base64");
+const id = "a".repeat(64);
+
+test("mail quota evicts rejects first, protects prior reviews, manual and legacy data, and rolls back oversized batches", async (t) => {
+  const { db, dir } = await fixture(t);
+  const img = (n) => Buffer.from(pixel).fill(n, 41);
+  const s = photoStore(db, pixel.length * 6);
+  const inbox = reportInbox(db, s, dir);
+  const manual = s.add(img(1)).photo;
+  const approved = s.add(img(2), "mail").photo;
+  s.review(approved.id, "Щит", true);
+  s.review(approved.id, "", false);
+  const pinned = s.add(img(3), "mail").photo;
+  s.protect(pinned.id);
+  const old = s.add(img(4), "mail").photo;
+  const scan = s.add(img(5), "mail").photo;
+  s.classify(scan.id, "document");
+  assert.throws(() => s.review(scan.id, "Договор", true), /проверьте/);
+  const legacy = s.add(img(6), "legacy").photo;
+  assert.equal(s.nextForCheck(false), old.id);
+  assert.equal(s.eligible(legacy.id), false);
+  assert.equal(s.classify(legacy.id, "document"), false);
+  const enqueue = async (key, nums) => {
+    const id = key.repeat(64);
+    await writeFile(
+      join(dir, id + ".json"),
+      JSON.stringify({
+        id,
+        mailbox: true,
+        photos: nums.map((n) => ({ content: img(n).toString("base64") })),
+      }),
+    );
+    await inbox.sync();
+  };
+  await enqueue("b", [7]);
+  assert.equal(s.stats().removed, 1);
+  assert.throws(() => s.get(scan.id), /недоступно/);
+  assert.deepEqual(s.get(old.id), img(4));
+  assert.equal(s.add(img(5), "mail").duplicate, true);
+  await enqueue("c", [8, 9, 10]);
+  assert.ok(inbox.overview().issue);
+  assert.equal((await readdir(dir)).length, 1);
+  assert.equal(s.stats().removed, 1);
+  assert.deepEqual(s.get(old.id), img(4));
+  await enqueue("c", [8]);
+  assert.equal(s.stats().removed, 2);
+  assert.throws(() => s.get(old.id));
+  for (const p of [manual, approved, pinned, legacy]) assert.ok(s.get(p.id));
+  assert.equal(s.stats().used, pixel.length * 6);
+});
+
+test("previously imported WebP requires an existing message and matching image hash", async (t) => {
+  const { db, dir, send } = await fixture(t);
+  const s = photoStore(db);
+  const inbox = reportInbox(db, s, dir);
+  await send([{ content }]);
+  await inbox.sync();
+  const [p] = s.list().items;
+  const manual = s.add(Buffer.from(pixel).fill(2, 41)).photo;
+  assert.equal(s.nextForCheck(true), null);
+  const match = async (key) => {
+    await writeFile(
+      join(dir, key + ".match"),
+      JSON.stringify([p.id, manual.id]),
+    );
+    await inbox.sync();
+  };
+  await match("b".repeat(64));
+  assert.equal(s.nextForCheck(true), null);
+  await match(id);
+  assert.equal(s.nextForCheck(true), p.id);
+  assert.ok(s.eligible(p.id));
+  assert.ok(s.classify(p.id, "keep", "Закрытая папка"));
+  assert.equal(s.nextForCheck(true), null);
+  assert.equal(s.list(true).items.length, 0);
+  assert.equal(s.eligible(manual.id), false);
+  assert.equal(s.list().items.find((i) => i.id === p.id).protected, 1);
+});
+
+test("exchange requires its own token and re-checks approval for every download", async (t) => {
+  const { db } = await fixture(t);
+  const store = photoStore(db);
+  const { photo } = store.add(pixel);
+  const token = randomBytes(32).toString("hex");
+  const headers = { authorization: "Bearer " + token };
+  const app = express();
+  registerPhotoExchange(app, db, token);
+  app.use((err, req, res, next) => res.sendStatus(err.status || 500));
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((ok) => server.once("listening", ok));
+  t.after(() => server.close());
+  const path =
+    "http://127.0.0.1:" + server.address().port + "/api/photo-exchange";
+  const download = () => fetch(path + "/" + photo.id, { headers });
+  assert.equal((await fetch(path)).status, 401);
+  assert.equal(
+    (
+      await fetch(path, {
+        headers: { authorization: "Bearer " + "z".repeat(64) },
+      })
+    ).status,
+    401,
+  );
+  assert.equal((await download()).status, 404);
+  assert.deepEqual((await (await fetch(path, { headers })).json()).items, []);
+  store.review(photo.id, "Щит", true);
+  assert.equal((await (await fetch(path, { headers })).json()).items.length, 1);
+  assert.deepEqual(Buffer.from(await (await download()).arrayBuffer()), pixel);
+  assert.equal(
+    (await fetch(path + "/" + photo.id, { headers, method: "DELETE" })).status,
+    404,
+  );
+  store.review(photo.id, "Щит", false);
+  assert.equal((await download()).status, 404);
+});
+
+async function fixture(t) {
+  const db = new DatabaseSync(":memory:");
+  const dir = await mkdtemp(join(tmpdir(), "photo-lab-"));
+  t.after(async () => {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  return {
+    db,
+    dir,
+    send: (photos) =>
+      writeFile(join(dir, id + ".json"), JSON.stringify({ id, photos })),
+  };
+}
+
+test("import commits atomically, is replay-safe and never auto-approves mail", async (t) => {
+  const { db, dir, send } = await fixture(t);
+  const store = photoStore(db);
+  const inbox = reportInbox(db, store, dir);
+  await send([{ content }, { content: "eA==" }]);
+  await inbox.sync();
+  assert.ok(inbox.overview().issue);
+  assert.equal(store.list().items.length, 0);
+  assert.equal((await readdir(dir)).length, 1);
+  await send([{ content, alt: "untrusted" }, { content }]);
+  await Promise.all([inbox.sync(), inbox.sync()]);
+  assert.equal(inbox.overview().reports[0].duplicates, 1);
+  assert.equal(store.list().items[0].alt, "");
+  assert.equal(store.list(true).items.length, 0);
+  assert.equal((await readdir(dir)).length, 0);
+  store.remove(store.list().items[0].id);
+  await send([{ content }]);
+  await inbox.sync();
+  assert.equal(store.list().items.length, 0);
+  assert.equal(inbox.overview().reports.length, 1);
+});
+
+test("photo HTTP routes require login, check origin, and keep unapproved files out of the editor", async (t) => {
+  const { db } = await fixture(t);
+  const app = express();
+  app.use(express.json());
+  const password = randomBytes(18).toString("hex");
+  const allowedOrigins = [];
+  installAuth(app, {
+    db,
+    passwordHash: await hashPassword(password),
+    allowedOrigins,
+    secureCookies: false,
+  });
+  registerPhotoBank(app, db, "");
+  app.use((err, req, res, next) => res.sendStatus(err.status || 500));
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((ok, fail) => {
+    server.once("listening", ok);
+    server.once("error", fail);
+  });
+  t.after(() => server.close());
+  const origin = "http://127.0.0.1:" + server.address().port;
+  allowedOrigins.push(origin);
+  const path = origin + "/api/photo-bank";
+  assert.equal((await fetch(path)).status, 401);
+  const headers = {
+    "Content-Type": "application/json",
+    "X-Boykov-Request": "1",
+    origin,
+  };
+  const login = await fetch(origin + "/api/auth/login", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ password }),
+  });
+  assert.equal(login.status, 200);
+  headers.cookie = login.headers.get("set-cookie").split(";")[0];
+  const upload = {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "image/webp" },
+    body: pixel,
+  };
+  assert.equal(
+    (
+      await fetch(path, {
+        ...upload,
+        headers: { ...upload.headers, origin: "https://other.invalid" },
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await fetch(path, {
+        ...upload,
+        headers: { ...upload.headers, "Content-Type": "image/jpeg" },
+      })
+    ).status,
+    415,
+  );
+  const result = await (await fetch(path, upload)).json();
+  assert.equal(result.duplicate, false);
+  assert.equal((await (await fetch(path, upload)).json()).duplicate, true);
+  const link = path + "/" + result.photo.id;
+  const approved = link + "?approved=1";
+  assert.equal((await fetch(approved, { headers })).status, 404);
+  assert.equal(
+    (
+      await fetch(link, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ alt: "Тепловизор", approved: true }),
+      })
+    ).status,
+    200,
+  );
+  const file = await fetch(approved, { headers });
+  assert.equal(file.headers.get("content-type"), "image/webp");
+  assert.equal(file.headers.get("cache-control"), "no-store");
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), pixel);
+  assert.equal((await fetch(link, { method: "DELETE", headers })).status, 200);
+  assert.equal((await fetch(approved, { headers })).status, 404);
+});
+
+test("AI endpoints require explicit confirmation and matching approved ALT for ranking", async (t) => {
+  const { db } = await fixture(t);
+  const app = express();
+  app.use(express.json(), (req, res, next) => {
+    req.actor = { role: "shared" };
+    next();
+  });
+  const requests = [];
+  registerPhotoBank(app, db, "", {
+    enabled: async () => true,
+    describe: async (data) => {
+      requests.push(data);
+      return { review: true, alt: "", reason: "Проверьте снимок." };
+    },
+    select: async (task) => {
+      requests.push(task);
+      return { pairs: [{ section: 0, photo: 0 }] };
+    },
+  });
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise((ok, fail) =>
+    server.once("listening", ok).once("error", fail),
+  );
+  const path = "http://127.0.0.1:" + server.address().port + "/api/photo-bank";
+  const store = photoStore(db);
+  const id = store.add(pixel).photo.id;
+  const alt = "Электрощит";
+  const post = async (route, data) =>
+    fetch(path + route, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+  const body = {
+    sections: [{ heading: "Осмотр", excerpt: "Ввод" }],
+    photos: [{ id, alt }],
+  };
+  assert.equal((await post("/" + id + "/describe", {})).status, 400);
+  assert.equal((await post("/select", body)).status, 400);
+  body.confirmText = true;
+  assert.equal((await post("/select", body)).status, 409);
+  store.review(id, "Другое", true);
+  assert.equal((await post("/select", body)).status, 409);
+  assert.equal(requests.length, 0);
+  store.review(id, alt, true);
+  assert.equal((await post("/select", body)).status, 200);
+  assert.deepEqual(requests[0], { sections: body.sections, captions: [alt] });
+  const result = await post("/" + id + "/describe", { confirmPhoto: id });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), {
+    review: true,
+    alt: "",
+    reason: "Проверьте снимок.",
+  });
+  assert.equal(store.list(true).items[0].alt, alt);
+  assert.equal(store.list(true).items[0].approved, 1);
+  assert.deepEqual(requests[1], pixel);
+});

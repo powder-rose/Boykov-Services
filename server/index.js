@@ -1,6 +1,8 @@
 import { config } from "./config.js";
 import { validHash } from "./auth.js";
 import { createApp } from "./app.js";
+import { createVision } from "./modules/photo-bank/vision.js";
+import { modelId, selectPhotos } from "./modules/photo-bank/gateway.js";
 if (
   process.env.NODE_ENV === "production" &&
   (!validHash(config.passwordHash) ||
@@ -12,12 +14,26 @@ if (
     "Production requires a password hash, internal token, COOKIE_SECURE=true and HTTPS APP_ORIGINS. See README.md.",
   );
 }
-const app = await createApp(config);
+const key = process.env.PHOTO_GATEWAY_KEY?.trim();
+const app = await createApp({
+  ...config,
+  photoToken: process.env.PHOTO_BANK_TOKEN,
+  photoInbox: process.env.PHOTO_INBOX,
+  photoAutoScreen: process.env.PHOTO_AUTO_SCREEN === "1",
+  photoSuggestion: key
+    ? {
+        enabled: async () => true,
+        describe: createVision({ key, model: modelId }),
+        select: (task) => selectPhotos(key, task),
+      }
+    : null,
+});
 const listener = app.listen(config.port, config.host, () =>
   console.log(`boykov-services API: http://${config.host}:${config.port}`),
 );
 for (const signal of ["SIGTERM", "SIGINT"])
   process.on(signal, () => {
+    app.locals.stopPhotoBank?.();
     app.locals.dzen?.stop();
     listener.close(() => {
       app.locals.technical?.stop();
