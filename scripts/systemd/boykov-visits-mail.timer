@@ -1,0 +1,10 @@
+[Unit]
+Description=Send the daily Boykov visit report at 09:00 Moscow time
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 Europe/Moscow
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

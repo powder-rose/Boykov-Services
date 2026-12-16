@@ -1,0 +1,14 @@
+[Unit]
+Description=Send the Boykov Services daily visit report
+Requires=docker.service
+After=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/boykov-services
+ExecStart=/bin/bash -c 'exec /usr/bin/docker compose exec -T documents python -m worker.visits.mail < /etc/boykov-services/visits-mail/mail.env'
+Restart=on-failure
+RestartSec=5min
+RestartPreventExitStatus=78
+TimeoutStartSec=4min
