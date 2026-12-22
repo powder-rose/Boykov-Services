@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from worker.visits.model import read_registry, normalize_city, status_from_comment
+from worker.visits.reports import visit_archive
 from worker.visits.routes import register_visit_routes
 
 
@@ -123,6 +124,57 @@ class VisitTests(unittest.TestCase):
             self.assertEqual(uploaded.status_code,200,uploaded.text)
             self.assertEqual(uploaded.json()['totals']['planned'],6)
             self.assertEqual(uploaded.json()['snapshot']['source_kind'],'manual-xlsx')
+
+    def test_priority_order_is_shared_by_site_and_word_reports(self):
+        header = grid()[0][0]
+        rows, fills = [header], [['#ffffff'] * len(header)]
+        groups = [
+            ('Тверь', 'Иванов', '#92d050', 7),
+            ('Казань', 'Криминский Алексей', '#92d050', 4),
+            ('Подольск', 'Криминский Никита', '#ffff00', 3),
+            ('Химки', 'Петренко П. П.', '#ffff00', 2),
+            ('Г. Королёв', 'Максим Мухлынин', '#92d050', 1),
+            ('г.москва', 'Чудин', '#ffff00', 1),
+            ('М. О. ПОДОЛЬСК', 'Жук', '#92d050', 1),
+        ]
+        for city, electrician, color, size in groups:
+            for _ in range(size):
+                number = len(rows)
+                rows.append([f'D{number}', city, electrician, '', f'Объект {number}', '', 'В работе', '1'])
+                fills.append(['#ffffff'] * (len(header) - 1) + [color])
+        cities = ['Москва', 'Московская область', 'Подольск', 'Химки', 'Г. Королёв', 'Тверь', 'Казань']
+        electricians = ['Жук', 'Максим Мухлынин', 'Криминский Никита', 'Петренко П. П.', 'Чудин',
+                        'Иванов', 'Криминский Алексей']
+
+        with tempfile.TemporaryDirectory() as directory:
+            archive = visit_archive(directory, '')
+            app = FastAPI()
+            register_visit_routes(app, directory)
+            client = TestClient(app)
+            payload = dict(month=11, year=2026, rows=rows, fills=fills, capturedAt='2026-11-23T06:26:00Z')
+            response = client.post('/visits/capture', json=payload)
+            self.assertEqual(response.status_code, 200, response.text)
+            report = response.json()
+            first = report['snapshot']['id']
+            self.assertEqual([group['name'] for group in report['cities']], cities)
+            self.assertEqual([group['name'] for group in report['electricians']], electricians)
+
+            old_word = archive.report_path(first).with_name('legacy.docx')
+            old_word.write_bytes(b'old daily export')
+            archive.register_report(first, old_word, 'daily-a4-v3')
+            document = client.get(f'/visits/snapshots/{first}/docx')
+
+            second = client.post('/visits/capture', json={**payload, 'capturedAt': '2026-11-24T06:26:00Z'}).json()['snapshot']['id']
+            old_comparison = archive.root / 'comparisons' / 'a4-v2' / f'ТО — динамика {first}-{second}.docx'
+            old_comparison.parent.mkdir(parents=True)
+            old_comparison.write_bytes(b'old comparison export')
+            comparison = client.get(f'/visits/compare/docx?first={first}&last={second}')
+
+            for response in (document, comparison):
+                self.assertEqual(response.status_code, 200)
+                tables = Document(io.BytesIO(response.content)).tables
+                self.assertEqual([row.cells[0].text for row in tables[1].rows[1:-1]], cities)
+                self.assertEqual([row.cells[0].text for row in tables[2].rows[1:-1]], electricians)
 
     def test_completed_visit_without_report(self):
         with tempfile.TemporaryDirectory() as directory:

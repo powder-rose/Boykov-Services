@@ -8,6 +8,25 @@ MONTHS = ('Январь', 'Февраль', 'Март', 'Апрель', 'Май'
 MONTH_ALIASES = ('янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сент', 'окт', 'ноя', 'дек')
 COMPLETED_STATUSES = frozenset(('sent', 'without_report'))
 ACTIVE_STATUSES = COMPLETED_STATUSES | {'pending', 'unknown'}
+SALARIED_ELECTRICIANS = {
+    'жук': None, 'криминский': 'никита', 'мухлынин': 'максим', 'петренко': None, 'чудин': None,
+}
+
+# Rosstat, Regions of Russia: Cities, 2024, p. 55. Names are casefolded and use е for ё.
+MOSCOW_REGION_CITIES = frozenset((
+    'апрелевка', 'балашиха', 'белоозерский', 'бронницы', 'верея', 'видное', 'волоколамск',
+    'воскресенск', 'высоковск', 'голицыно', 'дедовск', 'дзержинский', 'дмитров',
+    'долгопрудный', 'домодедово', 'дрезна', 'дубна', 'егорьевск', 'жуковский', 'зарайск',
+    'звенигород', 'ивантеевка', 'истра', 'кашира', 'клин', 'коломна', 'королев',
+    'котельники', 'красноармейск', 'красногорск', 'краснозаводск', 'краснознаменск',
+    'кубинка', 'куровское', 'ликино-дулево', 'лобня', 'лосино-петровский', 'луховицы',
+    'лыткарино', 'люберцы', 'можайск', 'мытищи', 'наро-фоминск', 'ногинск', 'одинцово',
+    'озеры', 'орехово-зуево', 'павловский посад', 'пересвет', 'подольск', 'протвино',
+    'пушкино', 'пущино', 'раменское', 'реутов', 'рошаль', 'руза', 'сергиев посад',
+    'сергиев-посад', 'серпухов', 'солнечногорск', 'старая купавна', 'ступино', 'талдом',
+    'фрязино', 'химки', 'хотьково', 'черноголовка', 'чехов', 'шатура', 'щелково',
+    'электрогорск', 'электросталь', 'электроугли', 'яхрома',
+))
 
 
 @dataclass(frozen=True)
@@ -62,10 +81,10 @@ class MonthlyReport:
         return tuple(s for s in self.sites if s.status in ACTIVE_STATUSES)
 
     def by_city(self):
-        return group_sites(self.active_sites, lambda s: normalize_city(s.city))
+        return group_sites(self.active_sites, lambda s: normalize_city(s.city), city_sort_key)
 
     def by_electrician(self):
-        return group_sites(self.active_sites, lambda s: s.electrician or 'Не указано')
+        return group_sites(self.active_sites, lambda s: s.electrician or 'Не указано', electrician_sort_key)
 
 
 def counts(sites):
@@ -77,12 +96,36 @@ def counts(sites):
                   tally['sent'], tally['unknown'], tally['paused'], tally['closed'], tally['without_report'])
 
 
-def group_sites(sites, key):
+def group_sites(sites, key, sort_key):
     groups = defaultdict(list)
     for site in sites:
         groups[key(site)].append(site)
     return sorted(((name, tuple(items)) for name, items in groups.items()),
-                  key=lambda g: (-counts(g[1]).pending, -len(g[1]), g[0].casefold()))
+                  key=lambda group: sort_key(group[0], counts(group[1])))
+
+
+def city_sort_key(name, total):
+    city = re.sub(r'^(?:г\.|город\s+)\s*', '', name.casefold().replace('ё', 'е'))
+    if city == 'москва':
+        priority = 0
+    elif city == 'московская область':
+        priority = 1
+    else:
+        priority = 2 if city in MOSCOW_REGION_CITIES else 3
+    return priority, -total.planned, name.casefold()
+
+
+def electrician_sort_key(name, total):
+    parts = re.findall(r'[а-яё]+', name.casefold())
+    priority = 1
+    for index in (0, -1) if parts else ():
+        surname = parts[index]
+        if surname in SALARIED_ELECTRICIANS:
+            given = SALARIED_ELECTRICIANS[surname]
+            if given is None or len(parts) == 1 or parts[1 if index == 0 else 0] in (given, given[0]):
+                priority = 0
+                break
+    return priority, -total.pending, -total.planned, name.casefold()
 
 
 def normalize_city(raw):
