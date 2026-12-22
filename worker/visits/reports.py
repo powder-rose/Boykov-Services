@@ -8,8 +8,8 @@ from .word import render_word_report
 
 MOSCOW = ZoneInfo('Europe/Moscow')
 TEMPLATE = Path(__file__).parent / 'assets' / 'report_template.docx'
-DOCX_LAYOUT = 'a4-v2'
-DAILY_DOCX_LAYOUT = 'a4-v3'
+DOCX_LAYOUT = 'a4-v3'
+DAILY_DOCX_LAYOUT = 'a4-v4'
 
 
 def visit_archive(data_dir, spreadsheet_id):

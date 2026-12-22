@@ -11,7 +11,8 @@ from pathlib import Path
 from docx import Document
 from docx.oxml.ns import qn
 
-from .model import ACTIVE_STATUSES, COMPLETED_STATUSES, counts, normalize_city
+from .model import (ACTIVE_STATUSES, COMPLETED_STATUSES, city_sort_key, counts,
+                    electrician_sort_key, normalize_city)
 from .word import (_write_text, _heading, _table_rows, _set_table_data,
                    _fill_row, _shade_row, _insert_summary_row, _fit_a4)
 from .archive import ReportArchive, identity
@@ -79,8 +80,10 @@ def render_comparison(archive: ReportArchive, first_id: int, last_id: int,
 
     aa={identity(s):s for s in first.sites}
     bb={identity(s):s for s in last.sites}
-    for table,fn in ((cities,lambda s:normalize_city(s.city)),
-                     (electricians,lambda s:s.electrician or 'Не указано')):
+    for table, fn, sort_key in (
+        (cities, lambda s: normalize_city(s.city), city_sort_key),
+        (electricians, lambda s: s.electrician or 'Не указано', electrician_sort_key),
+    ):
         earlier=grouped(first.sites,fn)
         later=grouped(last.sites,fn)
         header=_table_rows(table)[0]
@@ -97,11 +100,11 @@ def render_comparison(archive: ReportArchive, first_id: int, last_id: int,
             all_sites=later.get(group,()) or earlier.get(group,())
             related=(', '.join(sorted({(s.electrician or 'Не указано') if table is cities
                                       else normalize_city(s.city) for s in all_sites},key=str.casefold)))
-            records.append((group,start.pending,end.pending,progressed,
-                            f'{end.pending-start.pending:+d}',related))
-        records.sort(key=lambda r:(-int(r[2]),r[0].casefold()))
-        _set_table_data(table,records,footer=['ИТОГО',a.pending,b.pending,
-                                               comp.became_completed,f'{b.pending-a.pending:+d}',''])
+            row = (group, start.pending, end.pending, progressed, f'{end.pending-start.pending:+d}', related)
+            records.append((sort_key(group, end), row))
+        records.sort(key=lambda record: record[0])
+        _set_table_data(table, [row for _, row in records],
+                        footer=['ИТОГО', a.pending, b.pending, comp.became_completed, f'{b.pending-a.pending:+d}', ''])
     detail_widths = (21, 11, 11, 11, 9, 37)
     _fit_a4(doc, ((79, 21), detail_widths, detail_widths))
     output=Path(output)
