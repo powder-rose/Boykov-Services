@@ -16,7 +16,7 @@ export function serviceEnv(filename) {
   }
 }
 const photoBank = serviceEnv(".env.photo-bank");
-for (const key of ["PHOTO_BANK_TOKEN", "PHOTO_GATEWAY_KEY", "PHOTO_AUTO_SCREEN"])
+for (const key of ["PHOTO_BANK_TOKEN", "PHOTO_GATEWAY_KEY", "PHOTO_AUTO_SCREEN", "PHOTO_GENERATION_LIMIT"])
   process.env[key] ||= photoBank[key] || "";
 const wordstat = serviceEnv(".env.wordstat");
 // Each service has its own Yandex account; never overwrite document credentials.

@@ -10,8 +10,16 @@ import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from photos import extract, sha, MAX_MAIL
+from photos import image_parts, image_batches, sha, MAX_MAIL, MAX_IMAGES, mail_failure
 from sample import create_sample
+
+QUEUE_LIMIT = 48 * 1024 * 1024
+
+
+def packet_id(uid, index, total):
+    if total == 1:
+        return uid
+    return sha(f"photo-part:{uid}:{index + 1}:{total}".encode("ascii"))
 
 
 def atomic(path, content):
@@ -34,19 +42,23 @@ class Agent:
         outbox.mkdir(exist_ok=True, parents=True)
         self.db = sqlite3.connect(state / "processed.sqlite")
         self.db.execute("CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, status TEXT, created INTEGER)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS queued_parts (id TEXT PRIMARY KEY, report TEXT NOT NULL)")
 
     def confirm_history(self, raw):
         uid = sha(raw)
         if not self.db.execute("SELECT 1 FROM reports WHERE id=? AND status='ready'", (uid,)).fetchone():
             return "skipped"
-        _, items = extract(raw)
+        attachments, _ = image_parts(raw)
         # A match cannot add photos or recreate deleted ones.
-        atomic(self.outbox / (uid + ".match"), json.dumps(list(items)).encode("ascii"))
+        for index, total, _, items in image_batches(attachments):
+            key = packet_id(uid, index, total)
+            atomic(self.outbox / (key + ".match"), json.dumps(list(items)).encode("ascii"))
         return "known"
 
     def process(self, raw, labels=None, *, mailbox=False):
         uid = sha(raw)
-        if self.db.execute("SELECT id FROM reports WHERE id=?", (uid,)).fetchone():
+        old = self.db.execute("SELECT status FROM reports WHERE id=?", (uid,)).fetchone()
+        if old and old[0] != "skipped":
             return "known"
         pending = 0
         for f in self.outbox.glob("*.json"):
@@ -54,27 +66,56 @@ class Agent:
                 pending += f.stat().st_size
             except FileNotFoundError:
                 continue
-        if pending >= 48 * 1024 * 1024:
+        if pending >= QUEUE_LIMIT:
             return "waiting"
+        malformed = False
         try:
-            stats, items = extract(raw, labels)
-        except (ValueError, RecursionError, UnicodeError, IndexError, TypeError):
-            stats, items = {}, {}
-        state = "ready" if items else "skipped"
-        packet = {
-            "id": uid,
-            "demo": labels is not None,
-            "mailbox": mailbox,
-            "stats": stats,
-            "photos": [
-                {"content": base64.b64encode(data).decode("ascii"), "alt": alt}
-                for data, alt in items.values()
-            ],
-        }
-        atomic(self.outbox / (uid + ".json"), json.dumps(packet).encode("utf-8"))
+            attachments, _ = image_parts(raw)
+        except (ValueError, RecursionError, UnicodeError, IndexError, TypeError) as exc:
+            print("Mail skipped", mail_failure(exc), flush=True)
+            malformed = True
+            attachments = []
+        # Only a previously skipped oversized batch can be recovered on replay.
+        if old and len(attachments) <= MAX_IMAGES:
+            return "known"
+        state = "skipped"
+        counts = {}
+        for index, total, stats, items in image_batches(attachments, labels):
+            if malformed:
+                stats.update(skipped=1, skip_mime=1)
+            if items:
+                state = "ready"
+            for name, value in stats.items():
+                counts[name] = counts.get(name, 0) + value
+            key = packet_id(uid, index, total)
+            # A full queue or a crash may interrupt a long report. Already handed
+            # off packets may have been consumed and removed by the Node worker.
+            if self.db.execute("SELECT 1 FROM queued_parts WHERE id=?", (key,)).fetchone():
+                continue
+            packet = {
+                "id": key, "demo": labels is not None, "mailbox": mailbox, "stats": stats,
+                "photos": [
+                    {"content": base64.b64encode(data).decode("ascii"), "alt": alt}
+                    for data, alt in items.values()
+                ],
+            }
+            if total > 1:
+                packet["split"] = {"report": uid, "number": index + 1, "total": total}
+            payload = json.dumps(packet, separators=(",", ":")).encode("utf-8")
+            pending += len(payload)
+            if pending > QUEUE_LIMIT:
+                return "waiting"
+            atomic(self.outbox / (key + ".json"), payload)
+            if total > 1:
+                with self.db:
+                    self.db.execute("INSERT OR IGNORE INTO queued_parts VALUES(?,?)", (key, uid))
+            del packet, payload, items
         with self.db:
-            self.db.execute("INSERT OR IGNORE INTO reports VALUES (?,?,?)", (uid, state, int(time.time())))
-        print("Report", uid[:10], state, stats, flush=True)
+            self.db.execute("INSERT INTO reports VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                            "status=excluded.status, created=excluded.created WHERE reports.status='skipped'",
+                            (uid, state, int(time.time())))
+            self.db.execute("DELETE FROM queued_parts WHERE report=?", (uid,))
+        print("Report", uid[:10], state, "packets", total, counts, flush=True)
         return state
 
     def scan(self, inbox):

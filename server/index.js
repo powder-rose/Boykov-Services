@@ -1,8 +1,9 @@
 import { config } from "./config.js";
 import { validHash } from "./auth.js";
 import { createApp } from "./app.js";
-import { createVision } from "./modules/photo-bank/vision.js";
+import { createVision, mailConcurrency } from "./modules/photo-bank/vision.js";
 import { modelId, selectPhotos } from "./modules/photo-bank/gateway.js";
+import { createIllustrator } from "./modules/photo-bank/illustrator.js";
 if (
   process.env.NODE_ENV === "production" &&
   (!validHash(config.passwordHash) ||
@@ -23,8 +24,14 @@ const app = await createApp({
   photoSuggestion: key
     ? {
         enabled: async () => true,
-        describe: createVision({ key, model: modelId, timeoutMs: 180000 }),
+        describe: createVision({
+          key,
+          model: modelId,
+          timeoutMs: 90000,
+          concurrency: mailConcurrency,
+        }),
         select: (task) => selectPhotos(key, task),
+        generate: createIllustrator(key),
       }
     : null,
 });

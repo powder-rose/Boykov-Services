@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { mkdtemp, writeFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -167,6 +167,89 @@ test("import commits atomically, is replay-safe and never auto-approves mail", a
   await inbox.sync();
   assert.equal(store.list().items.length, 0);
   assert.equal(inbox.overview().reports.length, 1);
+});
+
+test("split mail keeps one total across out-of-order parts, restarts and retries", async (t) => {
+  const { db, dir, send } = await fixture(t);
+  const store = photoStore(db);
+  let inbox = reportInbox(db, store, dir);
+  await send([]);
+  await inbox.sync();
+  assert.equal(inbox.overview().reports[0].skipped, 1);
+  const part = async (number, photos, stats = {}) => {
+    const key = createHash("sha256")
+      .update(`photo-part:${id}:${number}:2`)
+      .digest("hex");
+    const packet = {
+      id: key,
+      split: { report: id, number, total: 2 },
+      photos,
+      mailbox: true,
+      stats,
+    };
+    await writeFile(join(dir, key + ".json"), JSON.stringify(packet));
+    await inbox.sync();
+  };
+  await part(2, [], { duplicates: 2 });
+  assert.equal(inbox.overview().reports[0].skipped, 0);
+  await part(1, [{ content }, { content: "eA==" }]);
+  assert.ok(inbox.issue());
+  assert.equal(store.list().items.length, 0);
+  const photos = Array.from({ length: 35 }, (_, i) => ({
+    content: Buffer.from(pixel)
+      .fill(i + 1, 41)
+      .toString("base64"),
+  }));
+  await part(1, [...photos, { content }]);
+  assert.ok(inbox.issue());
+  await part(1, photos, { before: 1234 });
+  inbox = reportInbox(db, store, dir);
+  await part(1, photos);
+  await part(2, [], { duplicates: 2 });
+  assert.equal(inbox.issue(), "");
+  assert.equal(store.list().items.length, 35);
+  assert.equal(store.list(true).items.length, 0);
+  const reports = inbox.overview().reports;
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].id, id);
+  assert.equal(reports[0].added, 35);
+  assert.equal(reports[0].original, 1234);
+  assert.equal(reports[0].duplicates, 2);
+  assert.equal(reports[0].skipped, 0);
+  assert.deepEqual(await readdir(dir), []);
+});
+
+test("mail skips have bounded anonymous reasons and survive split retries", async (t) => {
+  const { db, dir } = await fixture(t);
+  const store = photoStore(db);
+  const inbox = reportInbox(db, store, dir);
+  const send = async (number, stats) => {
+    const key = createHash("sha256")
+      .update(`photo-part:${id}:${number}:2`)
+      .digest("hex");
+    const packet = {
+      id: key,
+      split: { report: id, number, total: 2 },
+      photos: [],
+      mailbox: true,
+      stats,
+    };
+    await writeFile(join(dir, key + ".json"), JSON.stringify(packet));
+    await inbox.sync();
+  };
+  await send(2, {
+    skipped: 2,
+    skip_small: 1,
+    skip_encoding: 1,
+    skip_format: 400,
+    skip_private_name: 1,
+  });
+  await send(1, { skipped: 35, skip_small: 35 });
+  await send(1, { skipped: 35, skip_small: 35 });
+  const [report] = reportInbox(db, store, dir).overview().reports;
+  assert.equal(report.skipped, 37);
+  assert.deepEqual(report.skipReasons, { small: 36, encoding: 1 });
+  assert.equal(inbox.issue(), "");
 });
 
 test("photo HTTP routes require login, check origin, and keep unapproved files out of the editor", async (t) => {
