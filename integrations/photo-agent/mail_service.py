@@ -26,7 +26,7 @@ def main():
                 return "skipped"
         return result
 
-    args = SimpleNamespace(watch=True, inbox_photos=True, diagnose=False,
+    args = SimpleNamespace(watch=True, inbox_photos=True, diagnose=False, inbox_poll_seconds=5,
                            copy_to_ai_photo=os.environ.get("PHOTO_MAIL_COPY") == "1",
                            cursor=Path("/state/mail.json"), submit=submit)
     while True:

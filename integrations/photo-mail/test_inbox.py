@@ -50,6 +50,14 @@ class Mailbox:
         if not inbox:
             assert command == "FETCH" and args[1] == "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])"
             return "OK", [(b"header", raw) for raw in self.copied]
+        if "," in args[0]:
+            assert args[1] == "(UID RFC822.SIZE BODYSTRUCTURE)"
+            rows = []
+            for uid in reversed([int(v) for v in args[0].split(",")]):
+                mime, data = self.source[uid]
+                rows.append(b'1 (UID %d RFC822.SIZE %d BODYSTRUCTURE ((' % (uid, len(data))
+                            + mime + b') "MIXED"))')
+            return "OK", rows
         uid = int(args[0])
         mime, data = self.source[uid]
         header = b"1 (UID %d " % uid
@@ -92,6 +100,28 @@ class InboxTests(unittest.TestCase):
         self.assertTrue(all(call.kwargs["history"] for call in submit.call_args_list))
         self.assertEqual(len(self.client.copied),1)
         self.assertEqual(reader.read_cursor(self.cursor, "INBOX",271),3)
+
+    def test_one_fetch_per_group_preserves_order_and_ignores_non_images(self):
+        reader.start_inbox(self.client,self.since,False)
+        for uid in range(5, 28):
+            self.client.source[uid] = self.client.source[1]
+        rows = list(reader.image_headers(self.client, list(range(1,28))))
+        self.assertEqual(len(self.client.calls), 3)
+        self.assertEqual([uid for uid,size in rows if size], [2,3,4])
+        self.assertEqual(self.client.fetches, [])
+
+    def test_partial_and_split_metadata_are_rechecked_before_skipping(self):
+        reader.start_inbox(self.client,self.since,False)
+        raw = self.client.uid
+        for partial in ([], [(b'1 (UID 1 BODYSTRUCTURE {4}', b'text'), b')']):
+            def fetch(cmd, *args):
+                if ',' in args[0]:
+                    return 'OK', partial
+                return raw(cmd, *args)
+            with patch.object(self.client, 'uid', side_effect=fetch):
+                rows = list(reader.image_headers(self.client, [1,2]))
+            self.assertEqual(rows, [(1,None),(2,len(self.client.source[2][1]))])
+            self.assertEqual(self.client.fetches, [])
 
     def test_calendar_window(self):
         self.assertEqual(reader.three_months_ago(date(2026, 12, 16)), self.since)

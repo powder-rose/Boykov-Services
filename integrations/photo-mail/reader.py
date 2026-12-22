@@ -209,6 +209,10 @@ def open_folder(client):
 def mail_size(client, uid, images_only=False):
     request = "(UID RFC822.SIZE BODYSTRUCTURE)" if images_only else "(UID RFC822.SIZE)"
     status, meta = client.uid("FETCH", str(uid), request)
+    return parse_size(status, meta, uid, images_only)
+
+
+def parse_size(status, meta, uid, images_only):
     if images_only:
         meta = [piece for item in meta for piece in (item if isinstance(item, tuple) else (item,))]
     fields = b" ".join(d for d in meta if isinstance(d, bytes))
@@ -223,6 +227,43 @@ def mail_size(client, uid, images_only=False):
                     and re.search(rb'\.(?:jpe?g|png|webp|bmp)(?:"|\s|\))', fields, re.I)):
                 return None
     return int(size[1])
+
+
+def image_headers(client, uids):
+    """Fetch metadata in bounded groups, keeping cursor order and PEEK downloads."""
+    for start in range(0, len(uids), 12):
+        if shutdown.is_set():
+            raise KeyboardInterrupt
+        group = uids[start:start + 12]
+        if len(group) == 1:
+            yield group[0], mail_size(client, group[0], images_only=True)
+            continue
+        found = {}
+        try:
+            status, rows = client.uid("FETCH", ",".join(map(str, group)),
+                                      "(UID RFC822.SIZE BODYSTRUCTURE)")
+        except imaplib.IMAP4.abort:
+            raise
+        except imaplib.IMAP4.error:
+            status, rows = "BAD", []
+        if status == "OK":
+            for row in rows:
+                # A literal may split one message across several rows. Fall back
+                # to individual metadata reads rather than mixing their parts.
+                if not isinstance(row, bytes):
+                    found.clear()
+                    break
+                match = re.search(rb"\bUID (\d+)\b", row, re.I)
+                if not match:
+                    continue
+                uid = int(match[1])
+                if uid in group:
+                    try:
+                        found[uid] = parse_size(status, [row], uid, True)
+                    except Stop:
+                        found.pop(uid, None)
+        for uid in group:
+            yield uid, found[uid] if uid in found else mail_size(client, uid, images_only=True)
 
 
 def fetch_one(client, uid, length=None):
@@ -329,10 +370,9 @@ def scan_inbox(client, cursor, submit, session, since, preview=False):
         return
     print(f"MAIL_SCAN — с {since:%d.%m.%Y}, писем для проверки — {len(pending)}.", flush=True)
     total = photos = copied = large = 0
-    for index, uid in enumerate(pending, 1):
+    for index, (uid, length) in enumerate(image_headers(client, pending), 1):
         if shutdown.is_set():
             raise KeyboardInterrupt
-        length = mail_size(client, uid, images_only=True)
         if length is not None:
             total += 1
             if not 0 < length <= LIMIT:
@@ -460,7 +500,7 @@ def check(password, args):
                     return
                 if getattr(args, "panel", False):
                     print("MAIL_POLL", flush=True)
-                wait_for_poll(args, POLL_SECONDS)
+                wait_for_poll(args, getattr(args, "inbox_poll_seconds", POLL_SECONDS))
                 since = three_months_ago(date.today())
         if args.diagnose:
             open_folder(client)
