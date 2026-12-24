@@ -1,5 +1,9 @@
 import { createSeries } from "./series.js";
-import { catalogVersion, registerGeneration } from "./generation.js";
+import {
+  catalogVersion,
+  generationFailure,
+  registerGeneration,
+} from "./generation.js";
 import { watch } from "node:fs";
 import { startScreening, previewWebp } from "./screen.js";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
@@ -46,11 +50,7 @@ export function registerPhotoBank(
       } else result = stage === "manual" ? "described" : "selected";
       return response;
     } catch (error) {
-      if (
-        stage === "generate" &&
-        (error.code === "REJECTED" || [409, 422].includes(error.status))
-      )
-        result = "rejected";
+      if (stage === "generate") result = generationFailure(error);
       throw error;
     } finally {
       extra.delete(item);
@@ -512,7 +512,7 @@ export function registerPhotoExchange(app, db, token, suggest) {
       comparison,
       vision,
       ...(generation && vision
-        ? { generation, version: catalogVersion(items) }
+        ? { generation, sceneVariants: true, version: catalogVersion(items) }
         : {}),
       model: suggest ? modelId : null,
     });
