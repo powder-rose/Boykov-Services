@@ -106,6 +106,34 @@ test("Sunburst uses article fragments only, re-encodes WebP and verifies actual 
   assert.ok(result.bytes.length <= MAX_BYTES);
 });
 
+test("alternate composition uses fixed exclusions and still verifies the original subject", async () => {
+  const data = (await bitmap()).toString("base64");
+  const generate = createIllustrator(
+    "test-credential",
+    async (url, options) => {
+      const body = JSON.parse(options.body);
+      if (url.endsWith("/images/generations")) {
+        assert.match(body.prompt, /другое действие/);
+        assert.match(body.prompt, /болтовых контактах/);
+        assert.doesNotMatch(body.prompt, /NEVER|terminals|variant/);
+        return Response.json({ data: [{ b64_json: data }] });
+      }
+      const text = body.messages[0].content[0].text;
+      assert.match(text, /контур заземления/);
+      assert.doesNotMatch(text, /NEVER|болтовых контактах|terminals|variant/);
+      return completion(false);
+    },
+  );
+  const [next] = scenesFrom({
+    ...input,
+    slots: [{ ...scene, variant: 1, avoid: ["terminals"], alt: "NEVER" }],
+  });
+  await assert.rejects(generate(next), {
+    code: "REJECTED",
+    reason: "mismatch",
+  });
+});
+
 test("no paid retries or remote URL fetches, mismatched and unconfirmed scenes fail closed", async () => {
   const data = (await bitmap()).toString("base64");
   for (const [response, error] of [
@@ -253,6 +281,51 @@ test("exchange checks auth, approval, version and budget; concurrent identical r
   assert.equal(count, 1);
 });
 
+test("replacing a generated photo has its own receipt, bound to the approved original only", async (t) => {
+  let count = 0;
+  const { call, catalog, wait, store } = await bank(t, async (task) => {
+    assert.deepEqual(task, scene);
+    count++;
+    const bytes = await sharp(await bitmap())
+      .resize(count === 1 ? 1200 : 1024)
+      .webp()
+      .toBuffer();
+    return { bytes, alt };
+  });
+  const initial = {
+    ...input,
+    sceneVariants: true,
+    version: (await catalog()).version,
+  };
+  const first = await (await call("/generate", initial)).json();
+  const [original] = await wait(first.tickets);
+  const body = {
+    ...initial,
+    version: (await catalog()).version,
+    replaceId: original.id,
+  };
+  assert.equal(
+    (await call("/generate", { ...body, replaceId: "bad" })).status,
+    400,
+  );
+  assert.equal(
+    (await call("/generate", { ...body, replaceId: "0".repeat(64) })).status,
+    409,
+  );
+  assert.equal(
+    (await call("/generate", { ...body, slots: [{ ...scene, slot: "cover" }] }))
+      .status,
+    400,
+  );
+  const second = await (await call("/generate", body)).json();
+  const [replacement] = await wait(second.tickets);
+  assert.equal(replacement.state, "ready");
+  assert.notEqual(original.id, replacement.id);
+  assert.deepEqual(await (await call("/generate", body)).json(), second);
+  assert.equal(store.list(true).items.length, 2);
+  assert.equal(count, 2);
+});
+
 test("four gaps run two at a time; partial failure and exact duplicates never reapprove originals", async (t) => {
   const bytes = await sharp(await bitmap())
     .webp()
@@ -282,10 +355,71 @@ test("four gaps run two at a time; partial failure and exact duplicates never re
     ["rejected", "rejected", "unavailable", "rejected"],
   );
   assert.equal(peak, 2);
+  assert.deepEqual(
+    results.map((r) => r.reason),
+    ["duplicate", "duplicate", undefined, "duplicate"],
+  );
   assert.equal(calls, 4);
   assert.equal(store.list(true).items.length, 0);
   assert.deepEqual(store.list().items[0], original);
   assert.doesNotMatch(JSON.stringify(store.activity()), /sensitive/);
+});
+
+test("rejected slots can change subject explicitly, without resubmitting successful slots", async (t) => {
+  const jobs = [];
+  const { call, catalog, wait, store, db } = await bank(
+    t,
+    async (task) => {
+      jobs.push(task);
+      if (!task.variant)
+        throw Object.assign(Error("sensitive"), {
+          code: "REJECTED",
+          reason: "mismatch",
+        });
+      return {
+        bytes: await sharp(await bitmap())
+          .webp()
+          .toBuffer(),
+        alt,
+      };
+    },
+    2,
+  );
+  const { version, sceneVariants } = await catalog();
+  assert.equal(sceneVariants, true);
+  const submit = (variant, avoid = ["terminals"]) =>
+    call("/generate", {
+      ...input,
+      version,
+      sceneVariants,
+      slots: [{ ...scene, variant, avoid }],
+    });
+  assert.equal((await submit(1)).status, 409);
+  for (const bad of [-1, 0.1, "1"])
+    assert.equal((await submit(bad)).status, 400);
+  assert.equal((await submit(0, ["arbitrary prompt"])).status, 400);
+  const first = await (await submit(0)).json();
+  assert.deepEqual(await wait(first.tickets), [
+    { state: "rejected", reason: "mismatch" },
+  ]);
+  assert.equal(store.activity()[0].event, "mismatch");
+  db.exec("UPDATE photo_generations SET created=created-90000");
+  assert.deepEqual(await (await submit(0, ["breakers"])).json(), first);
+  assert.equal(jobs.length, 1);
+  assert.equal((await submit(2)).status, 409);
+  const [a, b] = await Promise.all([submit(1), submit(1)]);
+  const next = await a.json();
+  assert.deepEqual(next, await b.json());
+  assert.notDeepEqual(next, first);
+  const [done] = await wait(next.tickets);
+  assert.equal(done.state, "ready");
+  assert.equal(jobs.length, 2);
+  assert.equal(jobs[1].variant, 1);
+  assert.deepEqual(jobs[1].avoid, ["terminals"]);
+  assert.deepEqual(await (await submit(1)).json(), next);
+  store.review(done.id, alt, false);
+  assert.equal((await submit(2)).status, 409);
+  assert.equal(jobs.length, 2);
 });
 
 test(

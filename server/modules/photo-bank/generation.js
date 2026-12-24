@@ -2,6 +2,35 @@ import { createHash, createHmac } from "node:crypto";
 import { scenesFrom, imageModel } from "./illustrator.js";
 
 const day = 86400000;
+// Keep the public "rejected" state compatible with earlier editors. Persist
+// only a short reason code, never a prompt, article fragment or gateway error.
+const rejections = new Set(["duplicate", "mismatch", "filtered", "rejected"]);
+export function generationFailure(error) {
+  if (error.status === 409) return "duplicate";
+  if (error.status === 422) return "filtered";
+  if (error.code === "REJECTED")
+    return rejections.has(error.reason) ? error.reason : "rejected";
+  if (error.status === 413) return "full";
+  if (["HTTP_401", "HTTP_403", "HTTP_404"].includes(error.code))
+    return "unavailable";
+  if (error.code === "HTTP_429") return "limited";
+  return "failed";
+}
+
+function sceneTicket(
+  token,
+  { title, slot, heading, excerpt },
+  variant = 0,
+  replaceId,
+) {
+  // Keep the original receipt key stable when the bank or exclusions change.
+  const scene = { title, slot, heading, excerpt };
+  if (replaceId) scene.replaceId = replaceId;
+  if (variant) scene.variant = variant;
+  return createHmac("sha256", token)
+    .update(JSON.stringify([imageModel, scene]))
+    .digest("hex");
+}
 export function catalogVersion(items) {
   const hash = createHash("sha256");
   for (const p of items) hash.update(JSON.stringify([p.id, p.alt]));
@@ -54,6 +83,8 @@ export function registerGeneration(
   function status(ticket) {
     const row = receipt.get(ticket);
     if (!row) return { state: "expired" };
+    if (rejections.has(row.state))
+      return { state: "rejected", reason: row.state };
     if (row.state === "ready")
       return row.approved
         ? { state: "ready", id: row.photo }
@@ -89,17 +120,7 @@ export function registerGeneration(
       else await run();
     } catch (error) {
       if (!db.isOpen) return;
-      const state =
-        error.code === "REJECTED" || [409, 422].includes(error.status)
-          ? "rejected"
-          : error.status === 413
-            ? "full"
-            : ["HTTP_401", "HTTP_403", "HTTP_404"].includes(error.code)
-              ? "unavailable"
-              : error.code === "HTTP_429"
-                ? "limited"
-                : "failed";
-      finish.run(state, null, ticket);
+      finish.run(generationFailure(error), null, ticket);
     } finally {
       active.delete(ticket);
       if (!stopped) notify(ticket);
@@ -117,20 +138,44 @@ export function registerGeneration(
   app.post(base + "/generate", async (req, res) => {
     const scenes = scenesFrom(req.body);
     if (!scenes) return res.sendStatus(400);
+    const { replaceId } = req.body;
+    if (
+      replaceId !== undefined &&
+      (req.body.sceneVariants !== true ||
+        scenes.length !== 1 ||
+        scenes[0].slot === "cover" ||
+        typeof replaceId !== "string" ||
+        !/^[a-f0-9]{64}$/.test(replaceId))
+    )
+      return res.sendStatus(400);
     if (stopped || !(await suggest.enabled())) return res.sendStatus(503);
     const now = Date.now();
     const tasks = scenes.map((scene) => ({
       scene,
-      ticket: createHmac("sha256", token)
-        .update(JSON.stringify([imageModel, scene]))
-        .digest("hex"),
+      ticket: sceneTicket(token, scene, scene.variant, replaceId),
     }));
+    // A variant is a separate decision for an already completed scene.
+    // A missing, pending or revoked receipt must never authorize a new job.
+    for (const { scene, ticket } of tasks) {
+      if (!scene.variant || receipt.get(ticket)) continue;
+      const previous = status(
+        sceneTicket(token, scene, scene.variant - 1, replaceId),
+      );
+      if (!["ready", "rejected"].includes(previous.state))
+        return res.sendStatus(409);
+    }
     const added = tasks.filter(({ ticket }) => {
       const row = receipt.get(ticket);
       // A failure is never retried by a poll. A later deliberate submission
       // may replace an expired failure, but never a revoked approval.
       if (!row) return true;
       if (row.state === "ready") return false;
+      if (
+        rejections.has(row.state) &&
+        now - row.created < day &&
+        req.body.sceneVariants === true
+      )
+        return false;
       if (row.state === "pending")
         return (
           status(ticket).state === "interrupted" && now - row.created >= 600000
@@ -139,6 +184,10 @@ export function registerGeneration(
     });
     if (added.length) {
       const rows = store.list(true).items;
+      // Replacement uses a distinct receipt so it cannot return the very
+      // photo being replaced. The bank ID never enters the model prompt.
+      if (replaceId && !rows.some((p) => p.id === replaceId))
+        return res.sendStatus(409);
       if (req.body.version !== catalogVersion(rows)) return res.sendStatus(409);
       if (queue.length + active.size + added.length > 8)
         return res.sendStatus(429);

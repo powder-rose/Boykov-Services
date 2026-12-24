@@ -88,7 +88,11 @@ function missingImage(alt) {
 function readReply(text, verifyScene = false) {
   const result = asJson(text);
   if (verifyScene && (result?.matches !== true || result.category !== "keep"))
-    return { review: true, alt: "" };
+    return {
+      review: true,
+      alt: "",
+      mismatch: result?.category === "keep" && result.matches === false,
+    };
   // Accept the old response format while clients migrate. Never use a face
   // as a reason to suppress a caption or move a photo out of review.
   const legacy = result?.category === undefined;
