@@ -1,7 +1,8 @@
 import { createSeries } from "./series.js";
+import { imageModels } from "./illustrator.js";
 import {
   catalogVersion,
-  generationFailure,
+  generationEvent,
   registerGeneration,
 } from "./generation.js";
 import { watch } from "node:fs";
@@ -31,9 +32,9 @@ export function registerPhotoBank(
     for (const finish of observers) finish();
   }
   const extra = new Set();
-  app.locals.trackPhotoTask = async (stage, photo, run) => {
+  app.locals.trackPhotoTask = async (stage, photo, run, model) => {
     const started = Date.now();
-    const item = { stage, photo, started };
+    const item = { stage, photo, started, ...(model && { model }) };
     extra.add(item);
     changed();
     let result = "error";
@@ -50,7 +51,8 @@ export function registerPhotoBank(
       } else result = stage === "manual" ? "described" : "selected";
       return response;
     } catch (error) {
-      if (stage === "generate") result = generationFailure(error);
+      if (stage === "generate")
+        result = generationEvent(error, item.stage === "verify", model);
       throw error;
     } finally {
       extra.delete(item);
@@ -59,7 +61,7 @@ export function registerPhotoBank(
         // Wait for the approved photo ID so concurrent jobs can be traced
         // without storing article text, prompts or exchange tickets.
         if (item.stage === "verify") {
-          store.note(photo, "sunburst", started, 0, item.started);
+          store.note(photo, "image:" + model, started, 0, item.started);
           store.note(photo, "scene_check", item.started, 0, finished);
         }
         store.note(photo, result, started, 0, finished);
@@ -512,7 +514,12 @@ export function registerPhotoExchange(app, db, token, suggest) {
       comparison,
       vision,
       ...(generation && vision
-        ? { generation, sceneVariants: true, version: catalogVersion(items) }
+        ? {
+            generation,
+            imageModels,
+            sceneVariants: true,
+            version: catalogVersion(items),
+          }
         : {}),
       model: suggest ? modelId : null,
     });

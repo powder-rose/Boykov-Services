@@ -4,7 +4,14 @@ import { createVision } from "./vision.js";
 import { previewWebp } from "./screen.js";
 import { MAX_BYTES, dimensions } from "./store.js";
 
-export const imageModel = "gpt-image-2.5-sunburst";
+export const imageModels = Object.freeze([
+  "gpt-image-2",
+  "gpt-image-2.5-flare",
+  "gpt-image-2.5-sunburst",
+  "gpt-image-2.6-flare",
+  "gpt-image-2.6-sunburst",
+]);
+export const imageModel = imageModels[0];
 const subjects = {
   terminals: "провода на клеммах, болтовых контактах и шинах",
   breakers: "ряды автоматических выключателей",
@@ -167,7 +174,8 @@ export function createIllustrator(key, transport = fetch) {
     concurrency: 2,
     timeoutMs: 90000,
   });
-  return async (scene, onVerify) => {
+  return async (scene, onVerify, model = imageModel) => {
+    if (!imageModels.includes(model)) throw gatewayError("INVALID_MODEL");
     const { variant = 0, avoid = [], ...context } = scene;
     const prompt = [
       "Создай одну фотореалистичную редакционную иллюстрацию 16:9 для статьи NWDElectricity об эксплуатации электроустановок.",
@@ -187,24 +195,42 @@ export function createIllustrator(key, transport = fetch) {
       JSON.stringify(context),
     ].join("\n");
     // A timeout may already have incurred a charge. Never retry generation.
-    const response = await transport(gatewayBase + "/images/generations", {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(180000),
-      headers: {
-        Authorization: "Bearer " + key,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: imageModel,
-        prompt,
-        n: 1,
-        size: "1536x864",
-        quality: "medium",
-        output_format: "webp",
-      }),
-    });
-    const bytes = await decode(response);
+    let response;
+    try {
+      response = await transport(gatewayBase + "/images/generations", {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(180000),
+        headers: {
+          Authorization: "Bearer " + key,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          prompt,
+          n: 1,
+          size: "1536x864",
+          quality: "medium",
+          output_format: "webp",
+        }),
+      });
+    } catch (error) {
+      throw gatewayError(
+        error?.name === "TimeoutError" ? "TIMEOUT" : "NETWORK",
+      );
+    }
+    let bytes;
+    try {
+      bytes = await decode(response);
+    } catch (error) {
+      if (error?.name === "TimeoutError") throw gatewayError("TIMEOUT");
+      if (
+        error?.code === "OUTPUT_LIMIT" ||
+        /^HTTP_[345]\d\d$/.test(error?.code)
+      )
+        throw error;
+      throw gatewayError("BAD_RESPONSE");
+    }
     onVerify?.();
     const result = await describe(await previewWebp(bytes), { scene: context });
     if (result.review || !result.alt)

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 export type Activity = {
+  model?: string;
   photo: string;
   started: number;
   stage:
@@ -34,7 +35,7 @@ const seconds = (ms: number) =>
     maximumFractionDigits: 1,
   }) + " с";
 const stage = {
-  generate: "Sunburst создаёт иллюстрацию для NWD",
+  generate: "Создание иллюстрации для NWD",
   verify: "Проверка сюжета и подготовка ALT для NWD",
   compare: "Сравнение похожих кадров",
   preview: "Подготовка превью",
@@ -47,11 +48,11 @@ const outcome: Record<string, string> = {
   scene_check: "Проверка сюжета, ALT и сохранение",
   generated: "Иллюстрация и ALT готовы · всего",
   rejected: "Иллюстрация не прошла проверку",
-  duplicate: "Sunburst вернул точную копию снимка из фотобанка",
+  duplicate: "Генератор вернул точную копию снимка из фотобанка",
   mismatch: "Иллюстрация не соответствует теме или действию раздела",
   filtered: "Проверка отклонила содержание иллюстрации",
   full: "В фотобанке недостаточно места",
-  unavailable: "Нет доступа к Sunburst",
+  unavailable: "Нет доступа к модели",
   limited: "Шлюз ограничил число запросов",
   failed: "Не удалось создать или проверить иллюстрацию",
   keep: "Доступно в NWD",
@@ -65,6 +66,31 @@ const outcome: Record<string, string> = {
   described: "Новый ALT предложен",
   error: "Ошибка запроса",
 };
+const failureLabels: Record<string, string> = {
+  TIMEOUT: "истекло время ожидания",
+  NETWORK: "нет связи со шлюзом",
+  OUTPUT_LIMIT: "превышен лимит ответа",
+  BAD_RESPONSE: "некорректный ответ шлюза",
+  INVALID_ALT: "ответ не содержит подходящего ALT",
+  FAILED: "ошибка обработки",
+};
+
+function eventLabel(event: string) {
+  if (Object.hasOwn(outcome, event)) return outcome[event];
+  const [type, name, code] = event.split(":");
+  if (type !== "image" && type !== "alt") return "Обработано";
+  const stage = type === "image" ? name : "Проверка ALT";
+  const reason = type === "image" ? code : name;
+  if (!reason) return stage + " · создание и подготовка WebP";
+  return (
+    stage +
+    " · " +
+    (reason.startsWith("HTTP_")
+      ? "шлюз вернул HTTP " + reason.slice(5)
+      : failureLabels[reason] || "ошибка обработки")
+  );
+}
+
 const loadReason: Record<string, string> = {
   initial: "Стартовый режим",
   fast: "Быстрые ответы",
@@ -174,7 +200,10 @@ export function AgentLog({
           key={a.stage + a.photo + a.started + "-" + index}
         >
           <span>{link(a.photo)}</span>
-          <span>{stage[a.stage]}</span>
+          <span>
+            {a.stage === "generate" && a.model ? a.model + " · " : ""}
+            {stage[a.stage]}
+          </span>
           <time>{seconds(now - a.started)}</time>
         </div>
       ))}
@@ -197,7 +226,7 @@ export function AgentLog({
                     ? "Отсев · " + labels[e.event]
                     : e.event === "keep" && !automatic
                       ? "ALT готов"
-                      : outcome[e.event] || "Обработано"}
+                      : eventLabel(e.event)}
                   {e.retry > 0 && " в " + clock.format(e.retry)}
                 </span>
                 <time>{seconds(e.duration)}</time>

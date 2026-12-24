@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { scenesFrom, imageModel } from "./illustrator.js";
+import { scenesFrom, imageModel, imageModels } from "./illustrator.js";
 
 const day = 86400000;
 // Keep the public "rejected" state compatible with earlier editors. Persist
@@ -17,8 +17,30 @@ export function generationFailure(error) {
   return "failed";
 }
 
+// Keep editor states stable. Only persist fixed diagnostic codes in the
+// operator log, never a gateway body, a prompt or a request identifier.
+export function generationEvent(error, verifying, model) {
+  const stage = verifying ? "alt" : "image:" + model;
+  const code = error.code;
+  if (typeof code === "string" && /^HTTP_[345]\d\d$/.test(code))
+    return stage + ":" + code;
+  if (
+    [
+      "TIMEOUT",
+      "NETWORK",
+      "OUTPUT_LIMIT",
+      "BAD_RESPONSE",
+      "INVALID_ALT",
+    ].includes(code)
+  )
+    return stage + ":" + code;
+  const outcome = generationFailure(error);
+  return outcome === "failed" ? stage + ":FAILED" : outcome;
+}
+
 function sceneTicket(
   token,
+  model,
   { title, slot, heading, excerpt },
   variant = 0,
   replaceId,
@@ -28,11 +50,12 @@ function sceneTicket(
   if (replaceId) scene.replaceId = replaceId;
   if (variant) scene.variant = variant;
   return createHmac("sha256", token)
-    .update(JSON.stringify([imageModel, scene]))
+    .update(JSON.stringify([model, scene]))
     .digest("hex");
 }
 export function catalogVersion(items) {
-  const hash = createHash("sha256");
+  // A stale tab must refresh its estimate before paying for a different model.
+  const hash = createHash("sha256").update(JSON.stringify(imageModels));
   for (const p of items) hash.update(JSON.stringify([p.id, p.alt]));
   return hash.digest("hex");
 }
@@ -100,14 +123,18 @@ export function registerGeneration(
     return { state: row.state };
   }
 
-  async function produce({ scene, ticket }) {
+  async function produce({ scene, ticket, model }) {
     const run = async (onVerify) => {
-      const { bytes, alt } = await suggest.generate(scene, () => {
-        if (stopped || !active.has(ticket)) return;
-        active.set(ticket, "alt");
-        notify(ticket);
-        onVerify?.();
-      });
+      const { bytes, alt } = await suggest.generate(
+        scene,
+        () => {
+          if (stopped || !active.has(ticket)) return;
+          active.set(ticket, "alt");
+          notify(ticket);
+          onVerify?.();
+        },
+        model,
+      );
       if (stopped || !db.isOpen) throw Error("Stopped");
       const id = store.addGenerated(bytes, alt);
       finish.run("ready", id, ticket);
@@ -116,7 +143,7 @@ export function registerGeneration(
     };
     try {
       if (app.locals.trackPhotoTask)
-        await app.locals.trackPhotoTask("generate", "", run);
+        await app.locals.trackPhotoTask("generate", "", run, model);
       else await run();
     } catch (error) {
       if (!db.isOpen) return;
@@ -138,7 +165,8 @@ export function registerGeneration(
   app.post(base + "/generate", async (req, res) => {
     const scenes = scenesFrom(req.body);
     if (!scenes) return res.sendStatus(400);
-    const { replaceId } = req.body;
+    const { replaceId, imageModel: model = imageModel } = req.body;
+    if (!imageModels.includes(model)) return res.sendStatus(400);
     if (
       replaceId !== undefined &&
       (req.body.sceneVariants !== true ||
@@ -152,14 +180,15 @@ export function registerGeneration(
     const now = Date.now();
     const tasks = scenes.map((scene) => ({
       scene,
-      ticket: sceneTicket(token, scene, scene.variant, replaceId),
+      model,
+      ticket: sceneTicket(token, model, scene, scene.variant, replaceId),
     }));
     // A variant is a separate decision for an already completed scene.
     // A missing, pending or revoked receipt must never authorize a new job.
     for (const { scene, ticket } of tasks) {
       if (!scene.variant || receipt.get(ticket)) continue;
       const previous = status(
-        sceneTicket(token, scene, scene.variant - 1, replaceId),
+        sceneTicket(token, model, scene, scene.variant - 1, replaceId),
       );
       if (!["ready", "rejected"].includes(previous.state))
         return res.sendStatus(409);
