@@ -776,7 +776,7 @@ export default function PhotoBank() {
               />
             </button>
             <div>
-              {p.source === "generated" && <div>Создано ИИ · Sunburst</div>}
+              {p.source === "generated" && <div>Создано ИИ</div>}
               <b>
                 {waiting(p)
                   ? active.has(p.id)

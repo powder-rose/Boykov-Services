@@ -16,6 +16,7 @@ import {
 import {
   createIllustrator,
   imageModel,
+  imageModels,
   scenesFrom,
 } from "../server/modules/photo-bank/illustrator.js";
 
@@ -51,7 +52,7 @@ const completion = (matches) =>
     ],
   });
 
-test("Sunburst uses article fragments only, re-encodes WebP and verifies actual pixels and subject", async () => {
+test("GPT Image 2 uses article fragments only, re-encodes WebP and verifies actual pixels and subject", async () => {
   const requests = [];
   const data = (await bitmap()).toString("base64");
   const generate = createIllustrator(
@@ -63,7 +64,7 @@ test("Sunburst uses article fragments only, re-encodes WebP and verifies actual 
       assert.equal(options.headers.Authorization, "Bearer test-credential");
       if (url.endsWith("/images/generations")) {
         assert.equal(url, "https://ai.d1n0tf.ru/v1/images/generations");
-        assert.equal(payload.model, "gpt-image-2.5-sunburst");
+        assert.equal(payload.model, "gpt-image-2");
         assert.equal(payload.n, 1);
         assert.equal(payload.size, "1536x864");
         assert.match(payload.prompt, /контур заземления/);
@@ -214,6 +215,105 @@ async function bank(t, generate, limit = 40) {
   };
   return { call, catalog, status, wait, store, db, app };
 }
+
+test("the selected image model is allowlisted, isolated per ticket and never used for ALT", async (t) => {
+  const seen = [];
+  const data = (await bitmap()).toString("base64");
+  const generate = createIllustrator("test-credential", async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    if (url.endsWith("/images/generations")) {
+      seen.push(body.model);
+      assert.equal(body.n, 1);
+      assert.equal(body.quality, "medium");
+      return Response.json({ data: [{ b64_json: data }] });
+    }
+    assert.equal(body.model, "gpt-6.2-sol");
+    return completion(false);
+  });
+  const { call, catalog, wait } = await bank(t, generate);
+  const info = await catalog();
+  assert.equal(info.generation, "gpt-image-2");
+  assert.deepEqual(info.imageModels, [
+    "gpt-image-2",
+    "gpt-image-2.5-flare",
+    "gpt-image-2.5-sunburst",
+    "gpt-image-2.6-flare",
+    "gpt-image-2.6-sunburst",
+  ]);
+  const send = (model, variant = 0) =>
+    call("/generate", {
+      ...input,
+      slots: [{ ...scene, variant }],
+      version: info.version,
+      sceneVariants: true,
+      imageModel: model,
+    });
+  for (const bad of [
+    null,
+    1,
+    [],
+    {},
+    "gpt-image-2 ",
+    "gpt-image-3",
+    "constructor",
+  ])
+    assert.equal((await send(bad)).status, 400);
+  assert.deepEqual(seen, []);
+  const unique = new Set();
+  for (const model of imageModels) {
+    const { tickets } = await (await send(model)).json();
+    assert.equal((await wait(tickets))[0].reason, "mismatch");
+    unique.add(tickets[0]);
+    assert.deepEqual((await (await send(model)).json()).tickets, tickets);
+    if (model === imageModel) {
+      assert.equal((await send(imageModels[1], 1)).status, 409);
+      assert.deepEqual((await (await send(undefined)).json()).tickets, tickets);
+    }
+  }
+  assert.equal(unique.size, 5);
+  assert.deepEqual(seen, imageModels);
+});
+
+test("operator log distinguishes gateway failures by stage without leaking provider data or switching models", async (t) => {
+  const calls = [];
+  const { call, catalog, wait, store } = await bank(
+    t,
+    async (task, verify, model) => {
+      calls.push(model);
+      if (task.slot === "body1") verify();
+      throw Object.assign(Error("sensitive"), {
+        code:
+          task.slot === "cover"
+            ? "HTTP_502"
+            : task.slot === "body1"
+              ? "HTTP_429"
+              : "private_token",
+      });
+    },
+  );
+  const model = imageModels[3];
+  for (const [slot, event, state] of [
+    ["cover", "image:" + model + ":HTTP_502", "failed"],
+    ["body1", "alt:HTTP_429", "limited"],
+    ["body2", "image:" + model + ":FAILED", "failed"],
+  ]) {
+    const { tickets } = await (
+      await call("/generate", {
+        ...input,
+        imageModel: model,
+        slots: [{ ...scene, slot }],
+        version: (await catalog()).version,
+      })
+    ).json();
+    assert.equal((await wait(tickets))[0].state, state);
+    assert.equal(store.activity()[0].event, event);
+  }
+  assert.deepEqual(calls, [model, model, model]);
+  assert.doesNotMatch(
+    JSON.stringify(store.activity()),
+    /sensitive|private_token/,
+  );
+});
 
 test("exchange checks auth, approval, version and budget; concurrent identical requests run once", async (t) => {
   let count = 0,
@@ -469,7 +569,7 @@ test(
     const log = store.activity();
     assert.deepEqual(
       log.map((r) => r.event),
-      ["generated", "scene_check", "sunburst"],
+      ["generated", "scene_check", "image:gpt-image-2"],
     );
     assert.ok(log.every((r) => r.photo === done.results[0].id));
     assert.equal(log[0].duration, log[1].duration + log[2].duration);
